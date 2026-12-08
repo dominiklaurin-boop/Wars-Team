@@ -35,13 +35,12 @@ def health(): return "OK"
 @app.route("/login",methods=["GET","POST"])
 def login():
     password=os.environ.get("CHEF_PASSWORD","")
-    user=os.environ.get("CHEF_USERNAME","chef")
     error=""
     if request.method=="POST":
-        if password and hmac.compare_digest(request.form.get("username","").encode(),user.encode()) and hmac.compare_digest(request.form.get("password","").encode(),password.encode()):
+        if password and hmac.compare_digest(request.form.get("password","").encode(),password.encode()):
             session.clear();session["ok"]=True;session["csrf"]=secrets.token_hex(24);return redirect("/")
         time.sleep(1);error="Connexion refusée."
-    return page('<section><h2>Accès réservé aux chefs</h2>{% if configured %}<form method="post"><input name="username" placeholder="Identifiant" required autocomplete="username"><input type="password" name="password" placeholder="Mot de passe" required autocomplete="current-password"><button>Connexion</button></form>{% else %}<p>Configuration sécurisée en cours.</p>{% endif %}<p class="warn">{{error}}</p></section>',configured=bool(password),error=error)
+    return page('<section><h2>Accès réservé aux chefs</h2>{% if configured %}<form method="post"><input type="password" name="password" placeholder="Mot de passe" required autocomplete="current-password"><button>Connexion</button></form>{% else %}<p>Configuration sécurisée en cours.</p>{% endif %}<p class="warn">{{error}}</p></section>',configured=bool(password),error=error)
 @app.route("/logout")
 def logout(): session.clear();return redirect("/login")
 @app.post("/refresh")
