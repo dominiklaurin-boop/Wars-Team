@@ -11,15 +11,16 @@ TAG="#2GJCVQP2P"
 BASE="https://api.clashofclans.com/v1"
 cache={}
 def api(path):
-    token=os.environ.get("COC_TOKEN")
+    token=os.environ.get("COC_TOKEN","").strip()
     if not token: return {}, "Clé Supercell non configurée."
+    if not token.isascii() or any(ch.isspace() for ch in token): return {}, "Format de clé API invalide."
     old=cache.get(path)
     if old and time.monotonic()-old[0]<900: return old[1],None
     try:
         r=requests.get(BASE+path,headers={"Authorization":"Bearer "+token},timeout=12)
         if r.status_code!=200: return {}, "API Supercell : HTTP "+str(r.status_code)
         data=r.json(); cache[path]=(time.monotonic(),data); return data,None
-    except requests.RequestException: return {}, "API temporairement inaccessible."
+    except (requests.RequestException, ValueError): return {}, "API temporairement inaccessible."
 def clanpath(s=""): return "/clans/"+quote(TAG,safe="")+s
 def auth(f):
     @wraps(f)
