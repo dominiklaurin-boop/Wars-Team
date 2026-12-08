@@ -18,7 +18,12 @@ def api(path):
     if old and time.monotonic()-old[0]<900: return old[1],None
     try:
         r=requests.get(BASE+path,headers={"Authorization":"Bearer "+token},timeout=12)
-        if r.status_code!=200: return {}, "API Supercell : HTTP "+str(r.status_code)
+        if r.status_code!=200:
+            try: reason=r.json().get("reason","")
+            except (ValueError, AttributeError): reason=""
+            if reason=="accessDenied.invalidIp": return {}, "Supercell refuse l’adresse IP sortante de Render (403)."
+            if reason=="accessDenied.invalidToken": return {}, "Supercell refuse la clé API (403)."
+            return {}, "API Supercell : HTTP "+str(r.status_code)+(" — accès refusé" if r.status_code==403 else "")
         data=r.json(); cache[path]=(time.monotonic(),data); return data,None
     except (requests.RequestException, ValueError): return {}, "API temporairement inaccessible."
 def clanpath(s=""): return "/clans/"+quote(TAG,safe="")+s
