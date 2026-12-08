@@ -1,4 +1,4 @@
-import os, secrets, hmac, time
+import os, secrets, hmac, time, re, ipaddress
 from functools import wraps
 from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +21,12 @@ def api(path):
         if r.status_code!=200:
             try: reason=r.json().get("reason","")
             except (ValueError, AttributeError): reason=""
-            if reason=="accessDenied.invalidIp": return {}, "Supercell refuse l’adresse IP sortante de Render (403)."
+            if reason=="accessDenied.invalidIp":
+                try:
+                    message=str(r.json().get("message",""))
+                    ips=[str(ipaddress.IPv4Address(x)) for x in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b",message)]
+                except (ValueError, AttributeError): ips=[]
+                return {}, "Supercell refuse l’adresse IP sortante de Render (403)."+(" IP signalée par Supercell : "+", ".join(ips) if ips else " Adresse exacte non communiquée.")
             if reason=="accessDenied.invalidToken": return {}, "Supercell refuse la clé API (403)."
             return {}, "API Supercell : HTTP "+str(r.status_code)+(" — accès refusé" if r.status_code==403 else "")
         data=r.json(); cache[path]=(time.monotonic(),data); return data,None
