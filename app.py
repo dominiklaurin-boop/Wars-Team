@@ -643,6 +643,11 @@ def progression():
     errors=[]
     rows=[]
     saved=0
+    selected=request.values.get("player","")
+    unit=request.values.get("unit","")
+    detail=None
+    categories={"HDV":"HDV","heroes":"Héros","troops":"Troupes","spells":"Sorts","heroEquipment":"Équipements"}
+    totals={k:0 for k in categories}
     try:
         if request.method=="POST":
             if not hmac.compare_digest(request.form.get("csrf",""),session.get("csrf","!")): abort(403)
@@ -671,17 +676,21 @@ def progression():
         with db() as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS progression_goals (tag text PRIMARY KEY, goal integer NOT NULL CHECK(goal>=0))")
             goals=dict(conn.execute("SELECT tag,goal FROM progression_goals").fetchall())
+        limits=custom_limits()
         for tag,items in players.items():
             changes=[]
             points=0
+            breakdown={k:0 for k in categories}
             for i in range(1,len(items)):
                 day,name,levels=items[i]
                 if day<cutoff: continue
                 previous=items[i-1][2]
                 for key,value in levels.items():
-                    if key in previous and value>previous[key]:
+                    if key in previous and isinstance(value,int) and isinstance(previous[key],int) and value>previous[key]:
                         gain=value-previous[key]
                         points+=gain
+                        category=key.split("|")[0]
+                        if category in breakdown: breakdown[category]+=gain; totals[category]+=gain
                         changes.append((day,key.split("|")[-1],previous[key],value,gain))
             daily={}
             for day,unit,before,after,gain in changes:
@@ -690,13 +699,24 @@ def progression():
             for i in range(1,len(items)):
                 if any(k in items[i-1][2] and v>items[i-1][2][k] for k,v in items[i][2].items()): last_gain=items[i][0]
             stale=len(items)>1 and (today-(last_gain or items[0][0])).days>=14 and (today-items[-1][0]).days<=2
-            rows.append(dict(tag=tag,name=items[-1][1],points=points,days=len(items),last=items[-1][0],changes=changes,daily=sorted(daily.items()),peak=max(daily.values(),default=1),stale=stale,goal=goals.get(tag,0)))
+            latest=items[-1][2]
+            caps=limits.get(latest.get("HDV"),[])
+            hero_gaps=[]
+            for name,cap in zip(HERO_NAMES,caps):
+                level=latest.get("heroes|home|"+name)
+                hero_gaps.append(dict(name=name,level=level,cap=cap,missing=max(0,cap-level) if isinstance(level,int) else None))
+            if tag==selected:
+                keys=sorted({k for day,name,levels in items for k,v in levels.items() if isinstance(v,int)})
+                chosen=unit if unit in keys else next((k for k in keys if k.startswith("heroes|home|")),keys[0] if keys else "")
+                series=[dict(day=day.isoformat(),level=levels[chosen]) for day,name,levels in items if day>=cutoff and isinstance(levels.get(chosen),int)]
+                detail=dict(name=items[-1][1],keys=keys,unit=chosen,series=series,peak=max((v["level"] for v in series),default=1) or 1,hero_gaps=hero_gaps,breakdown=breakdown)
+            rows.append(dict(breakdown=breakdown,tag=tag,name=items[-1][1],points=points,days=len(items),last=items[-1][0],changes=changes,daily=sorted(daily.items()),peak=max(daily.values(),default=1),stale=stale,goal=goals.get(tag,0)))
         rows.sort(key=lambda r:(-r["points"],r["name"].casefold()))
     except Exception as exc:
         from werkzeug.exceptions import HTTPException
         if isinstance(exc,HTTPException): raise
         errors.append("Base de progression temporairement indisponible.")
-    return page("""<div class="hero"><div class="eyebrow">WARS TEAM ULTIMATE</div><h2>Progression des joueurs</h2><p>Chaque niveau gagné = 1 point</p></div><section><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="period" value="{{period}}"><button>Enregistrer les niveaux du jour</button></form>{% if saved %}<p>{{saved}} profils enregistrés aujourd’hui.</p>{% endif %}{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}<form method="get"><label>Période <select name="period">{% for n in ["7","30","90","365"] %}<option value="{{n}}" {% if period==n %}selected{% endif %}>{{n}} jours</option>{% endfor %}</select></label> <button>Afficher</button></form><p>Le premier relevé constitue la référence. Seuls les niveaux déjà observés puis améliorés sont comptés. Un relevé par jour UTC, remplacé par le dernier relevé du jour. Les bâtiments hors HDV ne sont pas fournis par Supercell.</p></section><div class="cards"><div class="stat">Points observés<h2>{{rows|sum(attribute="points")}}</h2></div><div class="stat">Joueurs suivis<h2>{{rows|length}}</h2></div></div><section><h2>Classement de progression</h2>{% for p in rows %}<details><summary>{{loop.index}}. {{p.name}} · {% if p.days<2 %}Référence initiale{% else %}+{{p.points}} points{% endif %} · Dernier relevé {{p.last}} {% if p.stale %} · ⚠ Aucun gain observé depuis 14 jours{% endif %}</summary><form method="post" action="/progression-goal"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="tag" value="{{p.tag}}"><label>Objectif de points sur la période<input type="number" name="goal" min="0" max="100000" value="{{p.goal}}" required></label><button>Enregistrer</button></form>{% if p.goal %}<p>Objectif : {{p.points}} / {{p.goal}} points</p><div class="bar" style="width:{{[100,100*p.points/p.goal]|min}}%"></div>{% endif %}{% for day,gain in p.daily %}<p>{{day}} · +{{gain}}</p><div class="bar" style="width:{{100*gain/p.peak}}%"></div>{% endfor %}{% if p.changes %}<table><tr><th>Date</th><th>Unité</th><th>Avant</th><th>Après</th><th>Points</th></tr>{% for day,name,before,after,gain in p.changes %}<tr><td>{{day}}</td><td>{{name}}</td><td>{{before}}</td><td>{{after}}</td><td>+{{gain}}</td></tr>{% endfor %}</table>{% else %}<p>Aucune amélioration observée sur la période.</p>{% endif %}</details>{% else %}<p>Enregistre les niveaux du jour pour commencer.</p>{% endfor %}</section><small>Les relevés automatiques sont déclenchés par la consultation du tableau de bord, au maximum toutes les 15 minutes par processus. Le bouton manuel reste disponible. Les anciens membres restent dans l’historique.</small>""",rows=rows,period=period,errors=errors,saved=saved)
+    return page("""<div class="hero"><div class="eyebrow">V21.3 · WARS TEAM ULTIMATE</div><h2>Progression Ultimate</h2><p>Chaque niveau gagné = 1 point</p></div><section><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="period" value="{{period}}"><button>Enregistrer les niveaux du jour</button></form>{% if saved %}<p>{{saved}} profils enregistrés aujourd’hui.</p>{% endif %}{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}<form method="get"><label>Période <select name="period">{% for n in ["7","30","90","365"] %}<option value="{{n}}" {% if period==n %}selected{% endif %}>{{n}} jours</option>{% endfor %}</select></label> <label>Joueur <select name="player"><option value="">Tous</option>{% for p in rows %}<option value="{{p.tag}}" {% if selected==p.tag %}selected{% endif %}>{{p.name}}</option>{% endfor %}</select></label><button>Afficher</button></form><p>Le premier relevé constitue la référence. Seuls les niveaux déjà observés puis améliorés sont comptés. Un relevé par jour UTC, remplacé par le dernier relevé du jour. Les bâtiments hors HDV ne sont pas fournis par Supercell.</p></section><div class="cards"><div class="stat">Points observés<h2>{{rows|sum(attribute="points")}}</h2></div><div class="stat">Joueurs suivis<h2>{{rows|length}}</h2></div></div><section><h2>Répartition des gains du clan</h2>{% for k,label in categories.items() %}<p>{{label}} · +{{totals[k]}}</p><div class="bar" style="width:{{100*totals[k]/([1,totals.values()|sum]|max)}}%"></div>{% endfor %}</section>{% if detail %}<section><h2>{{detail.name}} · Historique individuel</h2><form method="get"><input type="hidden" name="period" value="{{period}}"><input type="hidden" name="player" value="{{selected}}"><label>Unité<select name="unit">{% for k in detail["keys"] %}<option value="{{k}}" {% if k==detail.unit %}selected{% endif %}>{{categories.get(k.split("|")[0],k)}} · {{k.split("|")[-1]}}{% if "|" in k %} ({{k.split("|")[1]}}){% endif %}</option>{% endfor %}</select></label><button>Afficher</button></form><h3>Niveaux observés</h3>{% for v in detail.series %}<p>{{v.day}} · Niveau {{v.level}}</p><div class="bar" style="width:{{100*v.level/detail.peak}}%"></div>{% else %}<p>Aucun relevé pour cette unité sur la période.</p>{% endfor %}<h3>Héros · niveaux manquants selon HDV du dernier relevé</h3><table><tr><th>Héros</th><th>Niveau</th><th>MAX</th><th>Manquants</th></tr>{% for h in detail.hero_gaps %}<tr><td>{{h.name}}</td><td>{{h.level if h.level is not none else "—"}}</td><td>{{h.cap}}</td><td>{{h.missing if h.missing is not none else "—"}}</td></tr>{% else %}<tr><td colspan="4">Limites HDV inconnues.</td></tr>{% endfor %}</table><p>Les niveaux MAX des autres unités ne sont pas enregistrés dans les anciens relevés.</p><h3>Gains individuels par catégorie</h3>{% for k,label in categories.items() %}<p>{{label}} : +{{detail.breakdown[k]}}</p>{% endfor %}</section>{% endif %}<section><h2>Classement de progression</h2>{% for p in rows %}<details><summary>{{loop.index}}. {{p.name}} · {% if p.days<2 %}Référence initiale{% else %}+{{p.points}} points{% endif %} · Dernier relevé {{p.last}} {% if p.stale %} · ⚠ Aucun gain observé depuis 14 jours{% endif %}</summary><form method="post" action="/progression-goal"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="tag" value="{{p.tag}}"><label>Objectif de points sur la période<input type="number" name="goal" min="0" max="100000" value="{{p.goal}}" required></label><button>Enregistrer</button></form>{% if p.goal %}<p>Objectif : {{p.points}} / {{p.goal}} points</p><div class="bar" style="width:{{[100,100*p.points/p.goal]|min}}%"></div>{% endif %}{% for day,gain in p.daily %}<p>{{day}} · +{{gain}}</p><div class="bar" style="width:{{100*gain/p.peak}}%"></div>{% endfor %}{% if p.changes %}<table><tr><th>Date</th><th>Unité</th><th>Avant</th><th>Après</th><th>Points</th></tr>{% for day,name,before,after,gain in p.changes %}<tr><td>{{day}}</td><td>{{name}}</td><td>{{before}}</td><td>{{after}}</td><td>+{{gain}}</td></tr>{% endfor %}</table>{% else %}<p>Aucune amélioration observée sur la période.</p>{% endif %}</details>{% else %}<p>Enregistre les niveaux du jour pour commencer.</p>{% endfor %}</section><small>Les relevés automatiques sont déclenchés par la consultation du tableau de bord, au maximum toutes les 15 minutes par processus. Le bouton manuel reste disponible. Les anciens membres restent dans l’historique.</small>""",rows=rows,period=period,errors=errors,saved=saved,selected=selected,detail=detail,categories=categories,totals=totals)
 
 def login_history_init(conn):
     conn.execute("CREATE TABLE IF NOT EXISTS chef_login_history (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, identifier text NOT NULL, display_name text NOT NULL, connected_at timestamptz NOT NULL DEFAULT now())")
