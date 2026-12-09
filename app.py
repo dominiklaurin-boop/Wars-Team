@@ -49,6 +49,10 @@ def api(path, force=False):
                 return old[1],None
             return {},failure[1]
         result=_api_fetch(path,force)
+        with _api_metrics_lock:
+            _api_metrics["fetch_ms"]+=int((time.monotonic()-started)*1000)
+            _api_metrics["fetch_count"]+=1
+            if result[1]: _api_metrics["errors"]+=1
         if result[1]:
             if len(_api_failures)>=512: _api_failures.clear()
             _api_failures[path]=(time.monotonic()+15,result[1])
@@ -2174,7 +2178,7 @@ def administration():
                     diagnostics.append(("Stockage PostgreSQL",str(conn.execute("SELECT pg_database_size(current_database())").fetchone()[0])+" octets"))
                     diagnostics.append(("Quotas Neon / Render / GitHub","À vérifier dans les consoles fournisseurs ; aucun quota estimé"))
                     with _api_metrics_lock:
-                        diagnostics.append(("API depuis démarrage",str(dict(_api_metrics))))
+                        diagnostics.extend(system_metrics(dict(_api_metrics)))
                     diagnostics.append(("Collecte membres","Dernier succès il y a "+str(int(time.monotonic()-_roster_last))+" s" if _roster_last else "Aucun succès depuis démarrage"))
                     diagnostics.append(("Collecte progression","Dernier succès il y a "+str(int(time.monotonic()-_progress_last))+" s" if _progress_last else "Aucun succès depuis démarrage"))
                     for table in tables:
@@ -2185,12 +2189,14 @@ def administration():
                 clan,api_error=api(clanpath())
                 diagnostics.append(("Supercell","Données accessibles (cache possible)" if not api_error and clan.get("tag")==TAG else "Indisponible"))
                 diagnostics.append(("Render","Application répond à cette requête"))
+                diagnostics.append(("Cache","Durées : guerre 60 s, membres 300 s, profils 900 s"))
+                diagnostics.append(("Collecte hors veille","Non garantie sur Render gratuit"))
                 diagnostics.append(("Clé de session","Configurée" if os.environ.get("SECRET_KEY") else "Temporaire ou non configurée"))
             except Exception as exc:
                 from werkzeug.exceptions import HTTPException
                 if isinstance(exc,HTTPException): raise
                 error="Opération indisponible ou paramètres invalides."
-    response=app.make_response(page("""<div class="hero"><div class="eyebrow">V21.7 · ADMINISTRATION ULTIMATE</div><h2>Paramètres et contrôle</h2></div><p class="warn">{{error}}</p><section><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256" autocomplete="off"></label><button name="action" value="view">Consulter</button></form></section>{% if unlocked %}<section><h2>Diagnostic technique</h2>{% for name,status in diagnostics %}<p>{{name}} · {{status}}</p>{% endfor %}<p>Les diagnostics ne révèlent aucune clé ni aucun mot de passe.</p></section><section><h2>Accès des chefs</h2><p>Identifiants déclaratifs : le mot de passe commun ne permet pas de vérifier leur identité.</p>{% for name,when,count in identities %}<p>{{name}} · {{when}} · {{count}} connexion(s)</p>{% endfor %}<h3>Dernières connexions</h3>{% for name,when in connections %}<p>{{when}} · {{name}}</p>{% endfor %}</section><section><h2>Personnalisation</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Titre du centre de commandement<input name="title" value="{{title}}" maxlength="60" required></label><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="settings">Enregistrer</button></form></section><section><h2>Barèmes MAX</h2><table>{% for hdv,vals in limits|dictsort %}<tr><td>HDV {{hdv}}</td>{% for v in vals %}<td>{{v}}</td>{% endfor %}</tr>{% endfor %}</table><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>HDV<input type="number" name="hdv" min="1" max="30" required></label>{% for label in labels %}<label>{{label}}<input type="number" name="hero{{loop.index0}}" min="0" max="300" required></label>{% endfor %}<label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="limits">Enregistrer le barème</button></form></section><section><h2>Contrôle de la base</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="indexes">Créer les index non destructifs</button></form>{% for table,count in counts %}<p>{{table}} · {{count}} lignes</p>{% endfor %}<form method="post" action="/admin-backup"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button>Télécharger la sauvegarde JSON</button></form></section><section><h2>Journal des modifications</h2>{% for actor,action,target,when in audit %}<p>{{when}} · {{actor}} · {{action}} · {{target}}</p>{% endfor %}<small>Identifiants déclaratifs, journal depuis V13.</small></section>{% endif %}""",error=error,unlocked=unlocked,audit=audit,counts=counts,identities=identities,connections=connections,diagnostics=diagnostics,title=settings_read().get("title","Wars Team") if unlocked else "",limits=custom_limits() if unlocked else {},labels=HERO_LABELS))
+    response=app.make_response(page("""<div class="hero"><div class="eyebrow">V25.10 · SYSTEM CONTROL CENTER</div><h2>Paramètres et contrôle</h2></div><p class="warn">{{error}}</p><section><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256" autocomplete="off"></label><button name="action" value="view">Consulter</button></form></section>{% if unlocked %}<section><h2>Centre de surveillance technique</h2>{% for name,status in diagnostics %}<p>{{name}} · {{status}}</p>{% endfor %}<p>Mesures locales depuis le démarrage du processus, non représentatives des quotas fournisseurs. Les diagnostics ne révèlent aucune clé ni aucun mot de passe.</p><p><a href="https://console.neon.tech/" target="_blank" rel="noopener noreferrer">Neon</a> · <a href="https://dashboard.render.com/" target="_blank" rel="noopener noreferrer">Render</a> · <a href="https://github.com/dominiklaurin-boop/Wars-Team/actions" target="_blank" rel="noopener noreferrer">GitHub Actions</a></p></section><section><h2>Accès des chefs</h2><p>Identifiants déclaratifs : le mot de passe commun ne permet pas de vérifier leur identité.</p>{% for name,when,count in identities %}<p>{{name}} · {{when}} · {{count}} connexion(s)</p>{% endfor %}<h3>Dernières connexions</h3>{% for name,when in connections %}<p>{{when}} · {{name}}</p>{% endfor %}</section><section><h2>Personnalisation</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Titre du centre de commandement<input name="title" value="{{title}}" maxlength="60" required></label><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="settings">Enregistrer</button></form></section><section><h2>Barèmes MAX</h2><table>{% for hdv,vals in limits|dictsort %}<tr><td>HDV {{hdv}}</td>{% for v in vals %}<td>{{v}}</td>{% endfor %}</tr>{% endfor %}</table><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>HDV<input type="number" name="hdv" min="1" max="30" required></label>{% for label in labels %}<label>{{label}}<input type="number" name="hero{{loop.index0}}" min="0" max="300" required></label>{% endfor %}<label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="limits">Enregistrer le barème</button></form></section><section><h2>Contrôle de la base</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="indexes">Créer les index non destructifs</button></form>{% for table,count in counts %}<p>{{table}} · {{count}} lignes</p>{% endfor %}<form method="post" action="/admin-backup"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button>Télécharger la sauvegarde JSON</button></form></section><section><h2>Journal des modifications</h2>{% for actor,action,target,when in audit %}<p>{{when}} · {{actor}} · {{action}} · {{target}}</p>{% endfor %}<small>Identifiants déclaratifs, journal depuis V13.</small></section>{% endif %}""",error=error,unlocked=unlocked,audit=audit,counts=counts,identities=identities,connections=connections,diagnostics=diagnostics,title=settings_read().get("title","Wars Team") if unlocked else "",limits=custom_limits() if unlocked else {},labels=HERO_LABELS))
     response.headers["Cache-Control"]="no-store"
     return response
 
@@ -2235,7 +2241,9 @@ def admin_backup():
         for (name,) in conn.execute("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename").fetchall():
             tables[name]=[r[0] for r in conn.execute(sql.SQL("SELECT to_jsonb(t) FROM public.{} t").format(sql.Identifier(name))).fetchall()]
     stamp=datetime.now(timezone.utc).isoformat()
-    return Response(json.dumps(backup_manifest(tables,stamp),ensure_ascii=False,default=str),mimetype="application/json",headers={"Content-Disposition":"attachment; filename=wars-team-backup-"+stamp[:10]+".json","Cache-Control":"no-store"})
+    payload=backup_manifest(tables,stamp)
+    if not verify_backup_manifest(payload): abort(500)
+    return Response(json.dumps(payload,ensure_ascii=False,default=str),mimetype="application/json",headers={"Content-Disposition":"attachment; filename=wars-team-backup-"+stamp[:10]+".json","Cache-Control":"no-store"})
 
 
 def backup_manifest(tables,stamp):
@@ -2243,3 +2251,16 @@ def backup_manifest(tables,stamp):
     canonical=lambda value: json.dumps(value,sort_keys=True,ensure_ascii=False,default=str,separators=(",",":"))
     integrity={name:{"rows":len(rows),"sha256":hashlib.sha256(canonical(sorted(canonical(row) for row in rows)).encode("utf-8")).hexdigest()} for name,rows in tables.items()}
     return {"format":"wars-team-data-v1","created_at":stamp,"tables":tables,"integrity":integrity}
+
+
+def system_metrics(metrics):
+    calls=metrics.get("calls",0)
+    hits=metrics.get("hits",0)
+    fetches=metrics.get("fetch_count",0)
+    return [("Consultations API",str(calls)),("Appels réseau",str(metrics.get("network",0))),("Cache direct",f"{100*hits/calls:.1f} %" if calls else "Pas de mesure"),("Temps moyen traitement hors cache direct",f"{metrics.get('fetch_ms',0)/fetches:.1f} ms" if fetches else "Pas de mesure"),("Erreurs API observées",str(metrics.get("errors",0)))]
+
+def verify_backup_manifest(payload):
+    if not isinstance(payload,dict) or payload.get("format")!="wars-team-data-v1": return False
+    tables=payload.get("tables")
+    if not isinstance(tables,dict) or not all(isinstance(rows,list) for rows in tables.values()): return False
+    return payload.get("integrity")==backup_manifest(tables,payload.get("created_at"))["integrity"]
