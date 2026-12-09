@@ -903,12 +903,13 @@ def strategic_assistant():
     today=datetime.now(timezone.utc).date()
     clan,error=api(clanpath())
     members={m["tag"]:m for m in clan.get("memberList",[])} if not error else {}
-    snapshots={}; wars={}; watched=set(); errors=[]
+    snapshots={}; wars={}; watched=set(); errors=[]; absences={}; missed_events=[]; loaded=set()
     if error: errors.append(error)
     queries=[
         ("progression","SELECT tag,day,levels FROM player_daily WHERE day BETWEEN %s AND %s ORDER BY tag,day",(today-timedelta(days=30),today)),
         ("guerres","SELECT kind,payload FROM war_archive WHERE payload->>'state'='warEnded' AND end_time >= %s AND end_time < %s",((today-timedelta(days=30)).strftime("%Y%m%d"),(today+timedelta(days=1)).strftime("%Y%m%d"))),
-        ("surveillance","SELECT tag FROM member_roster WHERE active AND watch",())]
+        ("surveillance","SELECT tag FROM member_roster WHERE active AND watch",()),
+        ("disponibilités","SELECT tag,start_day,end_day,status FROM member_absences WHERE end_day >= %s",(today-timedelta(days=32),))]
     try:
         with db() as conn:
             conn.execute("SET TRANSACTION READ ONLY")
@@ -920,6 +921,8 @@ def strategic_assistant():
                         for tag,day,levels in rows:
                             if tag in members and isinstance(levels,dict): snapshots.setdefault(tag,[]).append((day,levels))
                     elif key=="surveillance": watched={r[0] for r in rows}
+                    elif key=="disponibilités":
+                        for tag,start,end,status in rows: absences.setdefault(tag,[]).append((start,end,status))
                     else:
                         for kind,w in rows:
                             for m in w.get("clan",{}).get("members",[]):
@@ -931,7 +934,10 @@ def strategic_assistant():
                                 p["used"]+=len(attacks)
                                 p["expected"]+=expected
                                 p["stars"]+=sum(a.get("stars",0) for a in attacks)
-                                p["missed"]+=max(0,expected-len(attacks))
+                                missed=max(0,expected-len(attacks))
+                                p["missed"]+=missed
+                                if missed: missed_events.append((m["tag"],kind,w.get("startTime",""),w.get("endTime",""),missed,w.get("opponent",{}).get("name","")))
+                    loaded.add(key)
                 except Exception: errors.append("Source indisponible : "+key)
     except Exception: errors.append("Connexion aux archives indisponible.")
     categories={"promotion":[],"watch":[],"inactive":[],"progress":[]}
@@ -955,7 +961,53 @@ def strategic_assistant():
                 if not changed: add("inactive","Aucun gain observé sur les relevés récents (fenêtre de 14 jours). Ne prouve pas une absence de connexion.",0)
         if len(days)>=2 and days[-1][0]>=today-timedelta(days=2) and gains>=20: add("progress",str(gains)+" niveaux gagnés sur les relevés des 30 derniers jours.",gains)
     for items in categories.values(): items.sort(key=lambda p:(-p["value"],p["name"].casefold()))
-    return page("""<div class="hero"><div class="eyebrow">V18.1 · STRATEGIC ASSISTANT</div><h2>Assistant stratégique des chefs</h2><p>Recommandations consultatives · archives des 30 derniers jours</p></div>{% for e in errors %}<p class="warn">{{e}}</p>{% endfor %}<div class="cards">{% for key,label in labels %}<div class="stat">{{label}}<h2>{{categories[key]|map(attribute="tag")|unique|list|length}}</h2></div>{% endfor %}</div>{% for key,label in labels %}<section><h2>{{label}}</h2>{% for p in categories[key] %}<article style="border-left:3px solid #cba454;padding:10px;margin:8px 0;background:#252831;border-radius:6px"><a href="/player/{{p.tag}}"><b>{{p.name}}</b></a><p>{{p.reason}}</p></article>{% else %}<p>Aucun signal répondant aux critères dans les données disponibles.</p>{% endfor %}</section>{% endfor %}<section><h2>Règles de décision</h2><p>Promotion : membre ou aîné, 5 guerres terminées minimum, aucune attaque manquée, moyenne de 2,5 étoiles minimum, sans surveillance déclarée. Surveillance : signalement existant ou 2 attaques manquées. Progression remarquable : 20 niveaux observés minimum sur 30 jours. Progression stagnante : relevés récents couvrant au moins 12 jours dans la fenêtre de 14 jours, sans gain observé.</p><p>Les archives peuvent être incomplètes. Une stagnation ne signifie pas que le joueur est inactif. Les chefs restent seuls décisionnaires.</p></section>""",categories=categories,errors=errors,labels=[("promotion","Candidats à une promotion"),("watch","Joueurs à surveiller"),("inactive","Progression stagnante"),("progress","Progressions remarquables")])
+    from datetime import date
+    from zoneinfo import ZoneInfo
+    local_today=datetime.now(ZoneInfo("America/Toronto")).date()
+    try:
+        start=date.fromisoformat(request.args.get("start",local_today.isoformat()))
+        end=start+timedelta(days=6)
+    except (ValueError,OverflowError): abort(400)
+    if start<local_today-timedelta(days=30) or start>local_today+timedelta(days=365): abort(400)
+    size=30 if request.args.get("size")=="30" else 15
+    def availability(tag,first,last):
+        if "disponibilités" not in loaded: return "Inconnue"
+        periods=absences.get(tag,[])
+        if any(s<=last and e>=first and status=="absent" for s,e,status in periods): return "Absent"
+        if all(any(s<=first+timedelta(days=i)<=e and status=="available" for s,e,status in periods) for i in range((last-first).days+1)): return "Disponible"
+        return "Non déclarée"
+    candidates=[]; priorities=[]; missed_rows=[]
+    limits_by_hdv=custom_limits()
+    for tag,m in members.items():
+        w=wars.get(tag,{})
+        used=w.get("used",0); expected=w.get("expected",0)
+        score=60*min(1,used/expected)+40*w["stars"]/(3*used) if w.get("wars",0)>=3 and used and expected and "guerres" in loaded else None
+        status=availability(tag,start,end)
+        candidates.append(dict(tag=tag.lstrip("#"),name=m.get("name",tag),hdv=m.get("townHallLevel",0),score=score,status=status,used=used,expected=expected))
+        days=snapshots.get(tag,[])
+        if days and days[-1][0]>=today-timedelta(days=2):
+            day,levels=days[-1]
+            limits=limits_by_hdv.get(levels.get("HDV"))
+            if limits and levels.get("HDV")==m.get("townHallLevel"):
+                for name,label,limit in zip(HERO_NAMES,HERO_LABELS,limits):
+                    level=levels.get("heroes|home|"+name)
+                    if isinstance(level,int) and limit>level:
+                        priorities.append(dict(tag=tag.lstrip("#"),name=m.get("name",tag),hero=label,level=level,limit=limit,gap=limit-level,day=day))
+    candidates.sort(key=lambda p:(p["status"]!="Disponible",p["score"] is None,-(p["score"] or 0),-p["hdv"],p["name"].casefold()))
+    eligible=[p for p in candidates if p["status"]!="Absent" and p["score"] is not None and "disponibilités" in loaded and "guerres" in loaded]
+    for p in candidates:
+        p["selection"]="Indisponible" if p["status"]=="Absent" else "À confirmer"
+    for i,p in enumerate(eligible): p["selection"]="Titulaire proposé" if i<size else "Remplaçant proposé"
+    priorities.sort(key=lambda p:(-p["gap"],p["name"].casefold(),p["hero"]))
+    for tag,kind,begin,finish,count,opponent in missed_events:
+        try:
+            first=datetime.strptime(begin,"%Y%m%dT%H%M%S.%fZ").replace(tzinfo=timezone.utc).astimezone(ZoneInfo("America/Toronto")).date()
+            last=datetime.strptime(finish,"%Y%m%dT%H%M%S.%fZ").replace(tzinfo=timezone.utc).astimezone(ZoneInfo("America/Toronto")).date()
+            status=availability(tag,first,last) if first<=last and (last-first).days<=7 else "Inconnue"
+        except (ValueError,OverflowError): status="Inconnue"
+        missed_rows.append(dict(tag=tag.lstrip("#"),name=members[tag].get("name",tag),kind=kind,day=finish[:8],count=count,opponent=opponent,status=status))
+    missed_rows.sort(key=lambda p:p["day"],reverse=True)
+    return page("""<div class="hero"><div class="eyebrow">V18.2 · STRATEGIC ASSISTANT</div><h2>Assistant stratégique des chefs</h2><p>Recommandations consultatives · archives des 30 derniers jours</p></div>{% for e in errors %}<p class="warn">{{e}}</p>{% endfor %}<div class="cards">{% for key,label in labels %}<div class="stat">{{label}}<h2>{{categories[key]|map(attribute="tag")|unique|list|length}}</h2></div>{% endfor %}</div>{% for key,label in labels %}<section><h2>{{label}}</h2>{% for p in categories[key] %}<article style="border-left:3px solid #cba454;padding:10px;margin:8px 0;background:#252831;border-radius:6px"><a href="/player/{{p.tag}}"><b>{{p.name}}</b></a><p>{{p.reason}}</p></article>{% else %}<p>Aucun signal répondant aux critères dans les données disponibles.</p>{% endfor %}</section>{% endfor %}<section><h2>Équipe CWL recommandée</h2><form method="get"><label>Début prévu <input type="date" name="start" value="{{start}}" required></label><label>Format <select name="size"><option value="15" {% if size==15 %}selected{% endif %}>15</option><option value="30" {% if size==30 %}selected{% endif %}>30</option></select></label><button>Calculer</button></form><p>Du {{start}} au {{end}} · {{eligible|length}} candidats évaluables · {{size}} places.</p><p>Score : 60 % participation, 40 % étoiles par attaque, minimum 3 guerres terminées sur 30 jours. Disponibilité confirmée prioritaire ; absence chevauchant la période exclue. Disponibilité non déclarée à confirmer. Aucun enregistrement automatique.</p><div style="overflow-x:auto"><table><thead><tr><th>Joueur</th><th>HDV</th><th>Score /100</th><th>Disponibilité</th><th>Suggestion</th></tr></thead><tbody>{% for p in candidates %}<tr><td><a href="/player/{{p.tag}}">{{p.name}}</a></td><td>{{p.hdv}}</td><td>{{"%.1f"|format(p.score) if p.score is not none else "—"}}</td><td>{{p.status}}</td><td>{{p.selection}}</td></tr>{% else %}<tr><td colspan="5">Aucun membre disponible dans les données.</td></tr>{% endfor %}</tbody></table></div></section><section><h2>Priorités des héros</h2><p>Écarts aux plafonds HDV configurés, relevés de moins de trois jours. Les niveaux inconnus ne sont pas estimés.</p><div style="overflow-x:auto"><table><thead><tr><th>Joueur</th><th>Héros</th><th>Niveau</th><th>Manquants</th><th>Relevé</th></tr></thead><tbody>{% for p in priorities %}<tr><td><a href="/player/{{p.tag}}">{{p.name}}</a></td><td>{{p.hero}}</td><td>{{p.level}} / {{p.limit}}</td><td>{{p.gap}}</td><td>{{p.day}}</td></tr>{% else %}<tr><td colspan="5">Aucune priorité calculable.</td></tr>{% endfor %}</tbody></table></div></section><section><h2>Attaques manquées · 30 jours</h2><p>Une absence déclarée chevauchant une guerre est un élément de contexte, pas une justification automatique. Les attaques manquées restent comptabilisées.</p><div style="overflow-x:auto"><table><thead><tr><th>Joueur</th><th>Mode</th><th>Fin UTC</th><th>Adversaire</th><th>Manquées</th><th>Disponibilité déclarée</th></tr></thead><tbody>{% for p in missed_rows %}<tr><td><a href="/player/{{p.tag}}">{{p.name}}</a></td><td>{{"CWL" if p.kind=="cwl" else "GDC"}}</td><td>{{p.day}}</td><td>{{p.opponent}}</td><td>{{p.count}}</td><td>{{p.status}}</td></tr>{% else %}<tr><td colspan="6">Aucune attaque manquée dans les données disponibles.</td></tr>{% endfor %}</tbody></table></div></section><section><h2>Règles de décision</h2><p>Promotion : membre ou aîné, 5 guerres terminées minimum, aucune attaque manquée, moyenne de 2,5 étoiles minimum, sans surveillance déclarée. Surveillance : signalement existant ou 2 attaques manquées. Progression remarquable : 20 niveaux observés minimum sur 30 jours. Progression stagnante : relevés récents couvrant au moins 12 jours dans la fenêtre de 14 jours, sans gain observé.</p><p>Les archives peuvent être incomplètes. Une stagnation ne signifie pas que le joueur est inactif. Les chefs restent seuls décisionnaires.</p></section>""",categories=categories,errors=errors,candidates=candidates,eligible=eligible,priorities=priorities,missed_rows=missed_rows,start=start,end=end,size=size,labels=[("promotion","Candidats à une promotion"),("watch","Joueurs à surveiller"),("inactive","Progression stagnante"),("progress","Progressions remarquables")])
 
 @app.route("/rankings")
 @auth
