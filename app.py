@@ -469,18 +469,96 @@ def strategy():
 @app.route("/compare")
 @auth
 def compare():
+    from datetime import date,timedelta
     clan,e=api(clanpath())
     members=sorted(clan.get("memberList",[]),key=lambda m:m.get("name","").casefold())
     allowed={m["tag"] for m in members}
-    selected=[request.args.get(k,"") for k in ("a","b")]
-    profiles=[]
+    keys=("a","b","c","d","e")
+    selected=[request.args.get(k,"") for k in keys]
+    tags=list(dict.fromkeys(t for t in selected if t in allowed))
     errors=[]
-    for tag in selected:
-        if tag in allowed:
-            d,err=api("/players/"+quote(tag,safe=""))
-            if err: errors.append(err)
-            else: profiles.append(d)
-    return page("""<h2>Comparateur de joueurs</h2><p class="warn">{{e or ""}} {{errors|join(" · ")}}</p><section><form class="compare-form" method="get">{% for key,chosen in pairs %}<label>Joueur {{loop.index}} <select name="{{key}}" required><option value="">Choisir</option>{% for m in members %}<option value="{{m.tag}}" {% if m.tag==chosen %}selected{% endif %}>{{m.name}}</option>{% endfor %}</select></label> {% endfor %}<button>Comparer</button></form></section><div class="strategic">{% for p in profiles %}<article><h2>{{p.name}}</h2><p>HDV {{p.townHallLevel}} · XP {{p.expLevel}}</p><p>Trophées : {{p.trophies}}</p><p>Dons : {{p.donations}}</p>{% for h in p.get("heroes",[]) %}<p>{{h.name}} · {{h.level}} / {{h.maxLevel}}</p><progress value="{{h.level}}" max="{{h.maxLevel or 1}}"></progress>{% endfor %}</article>{% endfor %}</div>""",e=e,errors=errors,members=members,pairs=list(zip(("a","b"),selected)),profiles=profiles)
+    if any(selected) and (len(tags)<2 or len(tags)!=len([t for t in selected if t])):
+        errors.append("Choisir 2 à 5 joueurs distincts du clan.")
+        tags=[]
+    today=datetime.now(timezone.utc).date()
+    cutoff=today-timedelta(days=29)
+    month=request.args.get("month",today.strftime("%Y-%m"))
+    try:
+        start=date.fromisoformat(month+"-01")
+        end=date(start.year+(start.month==12),start.month%12+1,1)
+    except (ValueError,OverflowError): abort(400)
+    profiles=[]
+    limits=custom_limits()
+    def fetch(tag):
+        return tag,api("/players/"+quote(tag,safe=""))
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for tag,(d,err) in pool.map(fetch,tags):
+            if err:
+                errors.append("Profil indisponible : "+tag)
+                continue
+            heroes={h.get("name"):h.get("level") for h in d.get("heroes",[]) if h.get("village")=="home"}
+            caps=limits.get(d.get("townHallLevel"),[])
+            gaps=[dict(name=n,level=heroes.get(n),cap=cap,missing=max(0,cap-heroes[n]) if isinstance(heroes.get(n),int) else None) for n,cap in zip(HERO_NAMES,caps)]
+            development=100*sum(min(h["level"],h["cap"]) for h in gaps)/sum(caps) if len(gaps)==len(HERO_NAMES) and sum(caps)>0 and all(h["missing"] is not None for h in gaps) else None
+            profiles.append(dict(tag=tag,name=d.get("name",tag),hdv=d.get("townHallLevel"),heroes=gaps,development=development,donated=d.get("donations"),received=d.get("donationsReceived"),war=None,cwl=None,reliability=None,gains=None,availability="Non confirmée",score=None))
+    bytag={p["tag"]:p for p in profiles}
+    stats={}
+    if bytag:
+        try:
+            with db() as conn:
+                conn.execute("SET TRANSACTION READ ONLY")
+                for source,sql,args in [
+                    ("wars","SELECT kind,payload FROM war_archive WHERE month=%s AND payload->>'state'='warEnded'",(month,)),
+                    ("progress","SELECT tag,day,levels FROM player_daily WHERE tag=ANY(%s) AND day<=%s ORDER BY tag,day",(list(bytag),today)),
+                    ("absence","SELECT tag,status FROM member_absences WHERE tag=ANY(%s) AND start_day<%s AND end_day>=%s",(list(bytag),end,start))]:
+                    try:
+                        with conn.transaction():
+                            records=conn.execute(sql,args).fetchall()
+                        if source=="wars":
+                            for kind,w in records:
+                                if kind not in ("war","cwl"): continue
+                                for m in w.get("clan",{}).get("members",[]):
+                                    tag=m.get("tag")
+                                    if tag not in bytag: continue
+                                    s=stats.setdefault((tag,kind),dict(used=0,expected=0,stars=0,wars=0,full=0))
+                                    attacks=m.get("attacks",[])
+                                    expected=w.get("attacksPerMember",1 if kind=="cwl" else 2)
+                                    s["used"]+=len(attacks); s["expected"]+=expected
+                                    s["stars"]+=sum(a.get("stars",0) for a in attacks)
+                                    s["wars"]+=1; s["full"]+=int(len(attacks)>=expected)
+                        elif source=="progress":
+                            previous={}
+                            for tag,day,levels in records:
+                                if not isinstance(levels,dict): continue
+                                if tag in previous and day>=cutoff:
+                                    old=previous[tag]
+                                    bytag[tag]["gains"]=(bytag[tag]["gains"] or 0)+sum(max(0,v-old[k]) for k,v in levels.items() if k in old and isinstance(v,int) and isinstance(old[k],int))
+                                previous[tag]=levels
+                        else:
+                            for tag,status in records:
+                                if status=="absent": bytag[tag]["availability"]="Absence déclarée"
+                                elif status=="available" and bytag[tag]["availability"]!="Absence déclarée": bytag[tag]["availability"]="Disponibilité partielle ou déclarée"
+                    except Exception: errors.append("Source historique indisponible : "+source)
+        except Exception: errors.append("Archives indisponibles.")
+    for p in profiles:
+        combined=[stats[(p["tag"],k)] for k in ("war","cwl") if (p["tag"],k) in stats]
+        for k in ("war","cwl"):
+            s=stats.get((p["tag"],k))
+            if s: p[k]=dict(s,average=s["stars"]/s["used"] if s["used"] else None,missed=max(0,s["expected"]-s["used"]))
+        wars=sum(s["wars"] for s in combined)
+        used=sum(s["used"] for s in combined)
+        expected=sum(s["expected"] for s in combined)
+        if wars: p["reliability"]=100*sum(s["full"] for s in combined)/wars
+        if wars>=3 and used and expected and p["availability"]!="Absence déclarée":
+            p["score"]=round(40*min(1,used/expected)+40*sum(s["stars"] for s in combined)/(3*used)+0.2*p["reliability"],1)
+        p["ratio"]=p["donated"]/p["received"] if isinstance(p["donated"],int) and p["received"] else None
+    metrics=[("development","Héros"),("war","GDC"),("cwl","CWL"),("reliability","Fiabilité"),("donated","Dons"),("gains","Progression")]
+    maxima={k:max((p[k] for p in profiles if isinstance(p[k],(int,float))),default=0) for k in ("donated","gains")}
+    for p in profiles:
+        p["values"]=[p["development"],p["war"]["average"]*100/3 if p["war"] and p["war"]["average"] is not None else None,p["cwl"]["average"]*100/3 if p["cwl"] and p["cwl"]["average"] is not None else None,p["reliability"],100*p["donated"]/maxima["donated"] if p["donated"] is not None and maxima["donated"] else (0 if p["donated"]==0 else None),100*p["gains"]/maxima["gains"] if p["gains"] is not None and maxima["gains"] else (0 if p["gains"]==0 else None)]
+    best=[max((p["values"][i] for p in profiles if p["values"][i] is not None),default=None) for i in range(6)]
+    return page("""<div class="hero"><div class="eyebrow">V21.4 · COMPARATOR ULTIMATE</div><h2>Comparateur stratégique</h2><p>2 à 5 joueurs · six axes</p></div><p class="warn">{{e or ""}} {{errors|join(" · ")}}</p><section><form method="get">{% for key,chosen in pairs %}<label>Joueur {{loop.index}}<select name="{{key}}" {% if loop.index<=2 %}required{% endif %}><option value="">Choisir</option>{% for m in members %}<option value="{{m.tag}}" {% if m.tag==chosen %}selected{% endif %}>{{m.name}}</option>{% endfor %}</select></label>{% endfor %}<label>Mois GDC/CWL et disponibilités<input type="month" name="month" value="{{month}}"></label><button>Comparer</button></form></section>{% if profiles %}<section><h2>Radar multicritère</h2><svg id="compare-radar" viewBox="0 0 360 320" style="width:100%;max-width:520px" role="img" aria-label="Radar comparatif des six critères"></svg><script>(()=>{const svg=document.getElementById("compare-radar"),data={{profiles|tojson}},labels=["Héros","GDC","CWL","Fiabilité","Dons","Progression"],colors=["#e8c17a","#60a5fa","#54ad78","#d48cde","#ef8b70"],ns="http://www.w3.org/2000/svg";const point=(i,v)=>[180+100*v*Math.sin(i*Math.PI/3),155-100*v*Math.cos(i*Math.PI/3)];function add(tag,attrs){const el=document.createElementNS(ns,tag);Object.entries(attrs).forEach(([k,v])=>el.setAttribute(k,v));svg.appendChild(el);return el}for(const s of [.25,.5,.75,1])add("polygon",{points:labels.map((_,i)=>point(i,s).join(",")).join(" "),fill:"none",stroke:"#777","stroke-opacity":.5});labels.forEach((l,i)=>{const [x,y]=point(i,1.35);add("text",{x,y,fill:"currentColor","text-anchor":"middle","font-size":11}).textContent=l});data.forEach((p,j)=>{const color=colors[j];if(p.values.every(v=>v!==null))add("polygon",{points:p.values.map((v,i)=>point(i,Math.max(0,Math.min(100,v))/100).join(",")).join(" "),fill:color,"fill-opacity":.12,stroke:color,"stroke-width":2});p.values.forEach((v,i)=>{if(v!==null){const [cx,cy]=point(i,Math.max(0,Math.min(100,v))/100);add("circle",{cx,cy,r:4,fill:color})}});add("text",{x:8,y:14+j*13,fill:color,"font-size":11}).textContent=p.name})})();</script><p>Héros et fiabilité en pourcentage, GDC/CWL selon étoiles moyennes sur 3, dons actuels et gains sur 30 jours normalisés au meilleur joueur sélectionné. Une donnée manquante laisse un axe vide.</p><div style="overflow-x:auto"><table><tr><th>Critère</th>{% for p in profiles %}<th>{{p.name}}</th>{% endfor %}</tr>{% for k,label in metrics %}{% set i=loop.index0 %}<tr><th>{{label}}</th>{% for p in profiles %}<td>{% if p["values"][i] is not none %}{% if p["values"][i]==best[i] %}<strong style="color:#e8c17a">★ {% endif %}{{"%.1f"|format(p["values"][i])}} %{% if p["values"][i]==best[i] %}</strong>{% endif %}{% else %}—{% endif %}</td>{% endfor %}</tr>{% endfor %}</table></div></section><div class="strategic">{% for p in profiles %}<article><h2>{{p.name}}</h2><p>HDV {{p.hdv}} · Dons {{p.donated if p.donated is not none else "—"}} · Reçus {{p.received if p.received is not none else "—"}} · Ratio {{"%.2f"|format(p.ratio) if p.ratio is not none else "—"}}</p><p>Progression 30 jours : {{p.gains if p.gains is not none else "—"}}</p>{% for h in p.heroes %}<p>{{h.name}} · {{h.level if h.level is not none else "—"}} / {{h.cap}} · Manquants {{h.missing if h.missing is not none else "—"}}</p>{% endfor %}{% for k in ["war","cwl"] %}<h3>{{"GDC" if k=="war" else "CWL"}}</h3>{% if p[k] %}<p>{{p[k].wars}} guerres · {{p[k].stars}} étoiles · {{p[k].used}} attaques · {{p[k].missed}} manquées</p>{% else %}<p>Historique absent</p>{% endif %}{% endfor %}<h3>Aide CWL</h3><p>{{p.availability}} · Score {{"%.1f"|format(p.score) if p.score is not none else "—"}}</p></article>{% endfor %}</div><p>Score indicatif : 40 % participation, 40 % étoiles moyennes, 20 % fiabilité, minimum 3 guerres archivées. Une absence déclarée exclut le score. Une disponibilité déclarée ne garantit pas toute la période. Aucun changement des équipes enregistrées.</p>{% endif %}""",e=e,errors=errors,members=members,pairs=list(zip(keys,selected)),profiles=profiles,month=month,metrics=metrics,best=best)
+
 
 # Temporary observation archive: survives requests, not process restarts.
 monthly_observed={}
