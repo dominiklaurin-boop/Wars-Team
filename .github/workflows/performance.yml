@@ -131,4 +131,12 @@ jobs:
           assert scenario[0]==(0,3,True)
           assert scenario[-1]==(3,6,False)
           assert app.planner_scenario({'teamSize':5,'clan':{'stars':15},'opponent':{'stars':15}},0)==[(0,1,False)]
+          assert app.cwl_rank_scenarios([dict(name='A',stars=100,wars=6)],15)==[('A',100,155)]
+          assert app.cwl_rank_scenarios([dict(name='A',stars=100,wars=7)],30)==[('A',100,100)]
+          assert [t for t,r in app.cwl_bonus_candidates({'a':dict(wars=3,used=3,expected=3,score=90,stars=8),'b':dict(wars=3,used=2,expected=3,score=80,stars=6)})]==['a']
+          assert app.cwl_master_stats([])==([], {})
+          assert client.get('/cwl-master').status_code==302
+          for constant in inspect.unwrap(app.cwl_master).__code__.co_consts:
+              if isinstance(constant,str) and '<div class="hero">' in constant:
+                  Environment().parse(constant)
           PY
