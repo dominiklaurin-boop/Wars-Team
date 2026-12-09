@@ -29,7 +29,7 @@ def api(path, force=False):
     old=cache.get(path)
     if old and not force:
         if time.monotonic()-old[0]<900: return old[1],None
-        if path.startswith("/players/") or path==clanpath():
+        if path.startswith("/players/") and time.monotonic()-old[0]<3600:
             with _refresh_lock:
                 if path not in _refreshing:
                     _refreshing.add(path)
@@ -49,7 +49,9 @@ def api(path, force=False):
                 return {}, "Supercell refuse l’adresse IP sortante de Render (403)."+(" IP signalée par Supercell : "+", ".join(ips) if ips else " Adresse exacte non communiquée.")
             if reason=="accessDenied.invalidToken": return {}, "Supercell refuse la clé API (403)."
             return {}, "API Supercell : HTTP "+str(r.status_code)+(" — accès refusé" if r.status_code==403 else "")
-        data=r.json(); cache[path]=(time.monotonic(),data); return data,None
+        data=r.json()
+        if not isinstance(data,dict): return {}, "Réponse Supercell inattendue."
+        cache[path]=(time.monotonic(),data); return data,None
     except (requests.RequestException, ValueError): return {}, "API temporairement inaccessible."
 def clanpath(s=""): return "/clans/"+quote(TAG,safe="")+s
 def auth(f):
@@ -144,6 +146,7 @@ def war():
 def cwl():
     group,e=api(clanpath("/currentwar/leaguegroup"))
     season=group.get("season","")
+    live_season=season if not e and group.get("clans") else ""
     warnings=[]
     saved={}
     try:
@@ -160,7 +163,7 @@ def cwl():
         seasons=[]
         warnings.append("Archives indisponibles.")
     tags=list(dict.fromkeys(t for r in group.get("rounds",[]) for t in r.get("warTags",[]) if t!="#0"))
-    live=not e and season==group.get("season") and season==datetime.now(timezone.utc).strftime("%Y-%m")
+    live=bool(live_season and season==live_season)
     if live:
         pending=[t for t in tags if saved.get(t,{}).get("state")!="warEnded"]
         def fetch(t): return t,api("/clanwarleagues/wars/"+quote(t,safe=""))
@@ -196,8 +199,8 @@ def cwl():
             matches.append(dict(tag=t,a=a,b=b,state=w.get("state"),own=TAG in (a.get("tag"),b.get("tag"))))
         rounds.append(dict(number=i,matches=matches,expected=len(r.get("warTags",[]))))
     ranking=sorted(standings.values(),key=lambda p:(p["stars"]+p["bonus"],p["damage"]),reverse=True)
-    complete=sum(w.get("state")=="warEnded" for w in saved.values())
-    return page("""<style>.lc-own{background:#493a27!important;color:#f5d38a}.lc-rounds{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.lc-rounds button[aria-selected=true]{background:#cba454;color:#17191f}.lc-match{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:center;background:#252831;border:1px solid #594b37;border-radius:12px;padding:14px;margin:8px 0}.lc-match>div:last-child{text-align:right}.lc-score{font-size:24px;color:#e8c17a;font-weight:bold}.lc-panel[hidden]{display:none}.lc-table{overflow-x:auto}.lc-table table{min-width:580px}@media(max-width:650px){.lc-match{padding:8px;gap:5px}.lc-score{font-size:18px}}</style><div class="hero"><div class="eyebrow">V16.3 · LEAGUE CENTER</div><h2>Ligue de guerre CWL</h2><p>Saison {{season or '—'}} · Classement calculé à partir des combats disponibles</p></div>{% if e %}<p class="warn">{{e}}</p>{% endif %}{% for w in warnings %}<p class="warn">{{w}}</p>{% endfor %}<form method="get"><label>Saison <select name="season">{% for s in seasons %}<option {% if s==season %}selected{% endif %}>{{s}}</option>{% endfor %}</select></label><button>Afficher</button></form><div class="cards"><div class="stat">Clans<h2>{{ranking|length}}</h2></div><div class="stat">Combats disponibles<h2>{{available}} / {{expected}}</h2></div><div class="stat">Combats terminés<h2>{{complete}}</h2></div></div><section><h2>Classement provisoire</h2><div class="lc-table"><table><thead><tr><th>Rang</th><th>Clan</th><th>Étoiles</th><th>Victoires</th><th>Bonus</th><th>Total ★</th><th>Destruction cumulée</th></tr></thead><tbody>{% for p in ranking %}<tr class="{{'lc-own' if p.tag==own else ''}}"><td>{{loop.index}}</td><td>{{p.name}}</td><td>{{p.stars}}</td><td>{{p.wins}}</td><td>+{{p.bonus}}</td><td><b>{{p.stars+p.bonus}}</b></td><td>{{'%.2f'|format(p.damage)}}</td></tr>{% endfor %}</tbody></table></div><small>10 étoiles bonus par victoire terminée. Les combats en cours contribuent aux étoiles et à la destruction, mais pas aux bonus. Les zones de promotion et relégation ne sont pas affichées sans règles confirmées pour la ligue.</small></section><section><h2>Journées de compétition</h2><div class="lc-rounds">{% for r in rounds %}<button type="button" data-round="{{r.number}}" aria-selected="{{'true' if loop.first else 'false'}}">J{{r.number}} · {{r.matches|length}}/{{r.expected}}</button>{% endfor %}</div>{% for r in rounds %}<div class="lc-panel" data-panel="{{r.number}}" {% if not loop.first %}hidden{% endif %}><h3>Journée {{r.number}}</h3>{% for m in r.matches %}<article class="lc-match {{'lc-own' if m.own else ''}}"><div><b>{{m.a.name}}</b><br><small>{{m.a.get('destructionPercentage',0)}} %</small></div><div style="text-align:center"><div class="lc-score">{{m.a.get('stars',0)}} — {{m.b.get('stars',0)}}</div><small>{{{'warEnded':'Terminée','inWar':'En cours','preparation':'Préparation'}.get(m.state,'Indisponible')}}</small>{% if m.own and live %}<br><a href="{{url_for('leaguewar',tag=m.tag.lstrip('#'))}}">Détails</a>{% endif %}</div><div><b>{{m.b.name}}</b><br><small>{{m.b.get('destructionPercentage',0)}} %</small></div></article>{% else %}<p>Combats pas encore disponibles.</p>{% endfor %}</div>{% endfor %}</section><script>(()=>{const buttons=document.querySelectorAll('[data-round]');buttons.forEach(b=>b.onclick=()=>{buttons.forEach(x=>x.setAttribute('aria-selected',String(x===b)));document.querySelectorAll('.lc-panel').forEach(p=>p.hidden=p.dataset.panel!==b.dataset.round)})})()</script>""",season=season,seasons=sorted(set(seasons+([season] if season else [])),reverse=True),warnings=warnings,e=e,ranking=ranking,rounds=rounds,own=TAG,available=sum(t in saved for t in tags),expected=len(tags),complete=complete,live=live)
+    complete=sum(saved.get(t,{}).get("state")=="warEnded" for t in tags)
+    return page("""<style>.lc-own{background:#493a27!important;color:#f5d38a}.lc-rounds{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.lc-rounds button[aria-selected=true]{background:#cba454;color:#17191f}.lc-match{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:center;background:#252831;border:1px solid #594b37;border-radius:12px;padding:14px;margin:8px 0}.lc-match>div:last-child{text-align:right}.lc-score{font-size:24px;color:#e8c17a;font-weight:bold}.lc-panel[hidden]{display:none}.lc-table{overflow-x:auto}.lc-table table{min-width:580px}@media(max-width:650px){.lc-match{padding:8px;gap:5px}.lc-score{font-size:18px}}</style><div class="hero"><div class="eyebrow">V16.3 · LEAGUE CENTER</div><h2>Ligue de guerre CWL</h2><p>Saison {{season or '—'}} · Classement calculé à partir des combats disponibles</p></div>{% if e %}<p class="warn">{{e}}</p>{% endif %}{% for w in warnings %}<p class="warn">{{w}}</p>{% endfor %}<form method="get"><label>Saison <select name="season">{% for s in seasons %}<option {% if s==season %}selected{% endif %}>{{s}}</option>{% endfor %}</select></label><button>Afficher</button></form><div class="cards"><div class="stat">Clans<h2>{{ranking|length}}</h2></div><div class="stat">Combats disponibles<h2>{{available}} / {{expected}}</h2></div><div class="stat">Combats terminés<h2>{{complete}}</h2></div></div><section><h2>Classement provisoire</h2><div class="lc-table"><table><thead><tr><th>Rang</th><th>Clan</th><th>Étoiles</th><th>Victoires</th><th>Bonus</th><th>Total ★</th><th>Destruction cumulée</th></tr></thead><tbody>{% for p in ranking %}<tr class="{{'lc-own' if p.tag==own else ''}}"><td>{{loop.index}}</td><td>{{p.name}}</td><td>{{p.stars}}</td><td>{{p.wins}}</td><td>+{{p.bonus}}</td><td><b>{{p.stars+p.bonus}}</b></td><td>{{'%.2f'|format(p.damage)}}</td></tr>{% endfor %}</tbody></table></div><small>10 étoiles bonus par victoire terminée. Les combats en cours contribuent aux étoiles et à la destruction, mais pas aux bonus. Les zones de promotion et relégation ne sont pas affichées sans règles confirmées pour la ligue.</small></section><section><h2>Journées de compétition</h2><div class="lc-rounds">{% for r in rounds %}<button type="button" data-round="{{r.number}}" aria-selected="{{'true' if loop.first else 'false'}}">J{{r.number}} · {{r.matches|length}}/{{r.expected}}</button>{% endfor %}</div>{% for r in rounds %}<div class="lc-panel" data-panel="{{r.number}}" {% if not loop.first %}hidden{% endif %}><h3>Journée {{r.number}}</h3>{% for m in r.matches %}<article class="lc-match {{'lc-own' if m.own else ''}}"><div><b>{{m.a.name}}</b><br><small>{{m.a.get('destructionPercentage',0)}} %</small></div><div style="text-align:center"><div class="lc-score">{{m.a.get('stars',0)}} — {{m.b.get('stars',0)}}</div><small>{{{'warEnded':'Terminée','inWar':'En cours','preparation':'Préparation'}.get(m.state,'Indisponible')}}</small>{% if m.own and live %}<br><a href="{{url_for('leaguewar',tag=m.tag.lstrip('#'))}}">Détails</a>{% endif %}</div><div><b>{{m.b.name}}</b><br><small>{{m.b.get('destructionPercentage',0)}} %</small></div></article>{% else %}<p>Combats pas encore disponibles.</p>{% endfor %}</div>{% endfor %}</section><script>(()=>{const buttons=document.querySelectorAll('[data-round]');buttons.forEach(b=>b.onclick=()=>{buttons.forEach(x=>x.setAttribute('aria-selected',String(x===b)));document.querySelectorAll('.lc-panel').forEach(p=>p.hidden=p.dataset.panel!==b.dataset.round)})})()</script>""",season=season,seasons=sorted(set(seasons+([season] if season else [])),reverse=True),warnings=warnings,e=e,ranking=ranking,rounds=rounds,own=TAG,available=sum(t in saved for t in tags),expected=sum(r["expected"] for r in rounds),complete=complete,live=live)
 @app.route("/cwl/<tag>")
 @auth
 def leaguewar(tag):
@@ -619,7 +622,8 @@ def war_intelligence():
             if rk==k and mo==month: records[(k,end,opp)]=payload
         try:
             for payload in archive_read(k,month):
-                records[(k,payload.get("endTime"),payload.get("opponent",{}).get("tag",""))]=payload
+                key=(k,payload.get("endTime"),payload.get("opponent",{}).get("tag",""))
+                if key not in records or payload.get("state")=="warEnded": records[key]=payload
         except Exception: errors.append("Archive permanente indisponible pour "+k)
     stats={}
     alerts=[]
