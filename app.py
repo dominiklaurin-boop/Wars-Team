@@ -610,26 +610,52 @@ def rival_development(clan,profiles,limits):
             if units: scores[key].append(100*sum(min(u["level"],u["maxLevel"]) for u in units)/sum(u["maxLevel"] for u in units))
     return dict(count=len(good),total=len(members),hdv=sum(hdvs)/len(hdvs) if hdvs else None,hdv_count=len(hdvs),distribution=distribution,scores={k:(sum(v)/len(v) if v else None,len(v)) for k,v in scores.items()})
 
+def rival_polygon(values):
+    import math
+    return " ".join(f"{160+v*math.sin(i*math.pi/3):.2f},{135-v*math.cos(i*math.pi/3):.2f}" for i,v in enumerate(values))
+
+def rival_analysis(summaries):
+    axes=[(2,"Trophées"),(4,"Victoires GDC"),(7,"Taux de victoire"),(11,"Dons par membre"),(13,"Trophées capitale"),(1,"Membres")]
+    radar=[[] for s in summaries]
+    edges=[]
+    for i,label in axes:
+        values=[s[i] if isinstance(s[i],(int,float)) else None for s in summaries]
+        known=[v for v in values if v is not None]
+        top=max(known) if known else 0
+        for row,v in zip(radar,values): row.append(None if v is None else round(100*v/top,1) if top else 0)
+        if values[0] is not None and all(v is not None for v in values):
+            delta=values[0]-max(values[1:])
+            edges.append(f"{label} : {'avance' if delta>0 else 'retard' if delta<0 else 'égalité'} ({delta:+.1f} face au meilleur rival)")
+    return radar,edges
+
 @app.route("/clan-compare")
 @auth
 def clan_compare():
-    raw=request.args.get("tag","")
-    tag=rival_tag(raw)
+    from datetime import timedelta
+    raws=[request.args.get(k,"")[:16] for k in ("tag","tag2","tag3","tag4")]
+    raw=raws[0]
+    tags=list(dict.fromkeys(rival_tag(t) for t in raws if t))
+    tag=tags[0] if tags else None
+    period=request.args.get("period","30")
+    days=int(period) if period in ("7","30","90","365") else 30
+    history=[]; radar=[]; edges=[]
+    colors=["#e8c17a","#ed8276","#83b9df","#91d0a0","#c6a0e8"]
     errors=[]; favorites=[]; clans=[]; summaries=[]; development=[]
     try:
         with db() as conn:
             rival_init(conn)
             favorites=[r[0] for r in conn.execute("SELECT tag FROM clan_favorites ORDER BY added_at DESC LIMIT 20").fetchall()]
     except Exception: errors.append("Favoris temporairement indisponibles.")
-    if raw and (not tag or tag==TAG): errors.append("Choisir un tag valide différent de Wars Team.")
-    elif tag:
-        for t in (TAG,tag):
-            data,err=api("/clans/"+quote(t,safe=""))
+    if tags and (None in tags or TAG in tags): errors.append("Choisir un tag valide différent de Wars Team.")
+    elif tags:
+        def fetch_clan(t): return t,api("/clans/"+quote(t,safe=""))
+        with ThreadPoolExecutor(max_workers=5) as pool: results=list(pool.map(fetch_clan,[TAG]+tags))
+        for t,(data,err) in results:
             if err or data.get("tag")!=t: errors.append("Clan indisponible : "+t)
             else: clans.append(data)
-        if len(clans)==2:
+        if len(clans)>=2:
             summaries=[rival_summary(d) for d in clans]
-            if request.args.get("detail")=="1":
+            if request.args.get("detail")=="1" and len(clans)==2:
                 tags=list(dict.fromkeys(m["tag"] for d in clans for m in d.get("memberList",[]) if rival_tag(m.get("tag",""))==m.get("tag")))[:100]
                 def fetch(t):
                     p,e=api("/players/"+quote(t,safe=""))
@@ -638,7 +664,22 @@ def clan_compare():
                 limits=custom_limits()
                 development=[rival_development(d,profiles,limits) for d in clans]
     labels=["Niveau du clan","Membres","Trophées","Ligue CWL","Victoires GDC","Défaites GDC","Égalités GDC","Taux de victoire (%)","Série de victoires","Dons actuels","Dons reçus","Dons par membre","HDV capitale","Trophées capitale","Ligue capitale"]
-    return page("""<div class="hero"><div class="eyebrow">V23 · CLAN VS CLAN</div><h2>Comparateur de clans Ultimate</h2><p>Compare Wars Team avec un autre clan.</p></div><section><form method="get"><label for="rivalTag">Tag du clan</label><input id="rivalTag" name="tag" maxlength="16" value="{{raw}}" placeholder="#TAG" required><button>Comparer</button></form>{% for err in errors %}<p class="warn">{{err}}</p>{% endfor %}<h3>Clans favoris partagés</h3>{% for t in favorites %}<p><a href="/clan-compare?tag={{t|urlencode}}">{{t}}</a></p>{% else %}<p>Aucun favori.</p>{% endfor %}</section>{% if clans|length==2 %}<div class="cards">{% for d in clans %}<section class="stat" style="text-align:center;border-color:{{'#b18a44' if loop.first else '#914c43'}}"><h2>{{d.name}}</h2><p>{{d.tag}}</p></section>{% endfor %}</div><section><form method="post" action="/clan-compare/favorite"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="tag" value="{{tag}}"><button name="action" value="{{'remove' if tag in favorites else 'add'}}">{{'Retirer des favoris' if tag in favorites else 'Ajouter aux favoris (maximum 20)'}}</button></form><h2>Statistiques générales et performances</h2><table><thead><tr><th>Indicateur</th>{% for d in clans %}<th>{{d.name}}</th>{% endfor %}</tr></thead><tbody>{% for label in labels %}{% set i=loop.index0 %}<tr><td>{{label}}</td>{% for s in summaries %}<td>{{'Indisponible' if s[i] is none else ('%.1f'|format(s[i]) if s[i] is float else s[i])}}</td>{% endfor %}</tr>{% endfor %}</tbody></table><small>Les dons représentent les compteurs actuels des membres. Les statistiques de guerre privées peuvent être indisponibles.</small></section><section><h2>Développement des joueurs</h2><form method="get"><input type="hidden" name="tag" value="{{tag}}"><button name="detail" value="1">Analyser les profils (jusqu’à 100 joueurs)</button></form>{% if development %}<table><tr><th>Indicateur</th>{% for d in clans %}<th>{{d.name}}</th>{% endfor %}</tr><tr><td>Profils disponibles</td>{% for d in development %}<td>{{d.count}} / {{d.total}}</td>{% endfor %}</tr><tr><td>HDV moyen</td>{% for d in development %}<td>{{'%.1f'|format(d.hdv) if d.hdv is not none else 'Indisponible'}} ({{d.hdv_count}} profils)</td>{% endfor %}</tr>{% for k,label in [('heroes','Héros'),('troops','Troupes'),('spells','Sorts'),('heroEquipment','Équipements')] %}<tr><td>{{label}}</td>{% for d in development %}<td>{{'%.1f %%'|format(d.scores[k][0]) if d.scores[k][0] is not none else 'Indisponible'}} ({{d.scores[k][1]}} profils)</td>{% endfor %}</tr>{% endfor %}</table><h3>Répartition HDV</h3>{% for d in development %}<h4>{{clans[loop.index0].name}}</h4>{% for h,n in d.distribution|dictsort(reverse=true) %}<p>HDV {{h}} · {{n}} <progress value="{{n}}" max="{{d.total or 1}}"></progress></p>{% endfor %}{% endfor %}<small>Héros : mêmes barèmes HDV pour les deux clans. Autres unités : maximum fourni par Supercell, pas nécessairement celui de l’HDV. Seuls les profils exploitables sont comptés.</small>{% endif %}</section>{% endif %}""",raw=raw[:16],tag=tag,errors=errors,favorites=favorites,clans=clans,summaries=summaries,labels=labels,development=development)
+    if len(clans)>=2:
+        try:
+            from psycopg.types.json import Jsonb
+            today=datetime.now(timezone.utc).date()
+            with db() as conn:
+                conn.execute("CREATE TABLE IF NOT EXISTS clan_daily_comparison (day date NOT NULL, tag text NOT NULL, metrics jsonb NOT NULL, PRIMARY KEY(day,tag))")
+                for d,s in zip(clans,summaries):
+                    conn.execute("INSERT INTO clan_daily_comparison(day,tag,metrics) VALUES (%s,%s,%s) ON CONFLICT(day,tag) DO NOTHING",(today,d["tag"],Jsonb(s)))
+                history=conn.execute("SELECT day,tag,metrics FROM clan_daily_comparison WHERE tag=ANY(%s) AND day>=%s ORDER BY day,tag",([d["tag"] for d in clans],today-timedelta(days=days-1))).fetchall()
+        except Exception: errors.append("Historique temporairement indisponible.")
+        radar,edges=rival_analysis(summaries)
+    series=[]
+    for i,d in enumerate(clans):
+        points=[(str(day),m[2]) for day,t,m in history if t==d["tag"] and isinstance(m,list) and len(m)>2 and isinstance(m[2],(int,float))]
+        series.append(dict(name=d.get("name",d["tag"]),color=colors[i],points=points))
+    return page("""<div class="hero"><div class="eyebrow">V23 · CLAN VS CLAN</div><h2>Comparateur de clans Ultimate</h2><p>Compare Wars Team avec un autre clan.</p></div><section><form method="get"><label for="rivalTag">Tag du clan</label><input id="rivalTag" name="tag" maxlength="16" value="{{raw}}" placeholder="#TAG" required>{% for v in raws[1:] %}<label>Clan supplémentaire (facultatif)</label><input name="tag{{loop.index+1}}" maxlength="16" value="{{v}}">{% endfor %}<label>Période historique</label><select name="period">{% for p in [7,30,90,365] %}<option value="{{p}}" {% if p==days %}selected{% endif %}>{{p}} jours</option>{% endfor %}</select><button>Comparer</button></form>{% for err in errors %}<p class="warn">{{err}}</p>{% endfor %}<h3>Clans favoris partagés</h3>{% for t in favorites %}<p><a href="/clan-compare?tag={{t|urlencode}}">{{t}}</a></p>{% else %}<p>Aucun favori.</p>{% endfor %}</section>{% if clans|length>=2 %}<div class="cards">{% for d in clans %}<section class="stat" style="text-align:center;border-color:{{'#b18a44' if loop.first else '#914c43'}}"><h2>{{d.name}}</h2><p>{{d.tag}}</p></section>{% endfor %}</div><section>{% for rival in clans if rival.tag != own_tag %}{% set tag=rival.tag %}<form method="post" action="/clan-compare/favorite"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="tag" value="{{tag}}"><button name="action" value="{{'remove' if tag in favorites else 'add'}}">{{'Retirer des favoris' if tag in favorites else 'Ajouter aux favoris (maximum 20)'}} · {{rival.name}}</button></form>{% endfor %}<h2>Statistiques générales et performances</h2><table><thead><tr><th>Indicateur</th>{% for d in clans %}<th>{{d.name}}</th>{% endfor %}</tr></thead><tbody>{% for label in labels %}{% set i=loop.index0 %}<tr><td>{{label}}</td>{% for s in summaries %}<td>{{'Indisponible' if s[i] is none else ('%.1f'|format(s[i]) if s[i] is float else s[i])}}</td>{% endfor %}</tr>{% endfor %}</tbody></table><small>Les dons représentent les compteurs actuels des membres. Les statistiques de guerre privées peuvent être indisponibles.</small></section><section><h2>Analyse stratégique</h2><p>Échelles relatives au meilleur clan sélectionné, sans score global. Les données manquantes ne sont pas notées.</p><svg viewBox="0 0 320 280" style="width:100%;max-width:480px" role="img" aria-label="Radar comparatif">{% for ring in [25,50,75,100] %}<polygon points="{{radar_polygon([ring,ring,ring,ring,ring,ring])}}" fill="none" stroke="#66594b"/>{% endfor %}{% for row in radar %}{% if none not in row %}<polygon points="{{radar_polygon(row)}}" fill="{{colors[loop.index0]}}" fill-opacity=".12" stroke="{{colors[loop.index0]}}" stroke-width="2"/>{% endif %}{% endfor %}<g fill="#ddd" font-size="10" text-anchor="middle"><text x="160" y="20">Trophées</text><text x="268" y="76">Victoires</text><text x="268" y="192">Taux victoire</text><text x="160" y="250">Dons/membre</text><text x="52" y="192">Capitale</text><text x="52" y="76">Membres</text></g></svg>{% for d in clans %}<p style="color:{{colors[loop.index0]}}">{{d.name}}{% if none in radar[loop.index0] %} · radar incomplet{% endif %}</p>{% endfor %}<h3>Écarts de Wars Team</h3>{% for e in edges %}<p>{{e}}</p>{% else %}<p>Pas assez de données comparables.</p>{% endfor %}</section><section><h2>Historique des trophées · {{days}} jours</h2><svg viewBox="0 0 600 220" style="width:100%;max-width:800px" id="rivalHistory" role="img" aria-label="Historique des trophées"></svg><script>(()=>{const s={{series|tojson}},svg=document.getElementById("rivalHistory"),ns="http://www.w3.org/2000/svg",all=s.flatMap(x=>x.points);if(!all.length)return;const ts=all.map(p=>Date.parse(p[0])),vs=all.map(p=>p[1]),lo=Math.min(...ts),hi=Math.max(...ts),mn=Math.min(...vs),mx=Math.max(...vs);for(const r of s){const pts=r.points.map(p=>[30+540*(Date.parse(p[0])-lo)/Math.max(1,hi-lo),190-160*(p[1]-mn)/Math.max(1,mx-mn)]);const line=document.createElementNS(ns,"polyline");line.setAttribute("points",pts.map(p=>p.join(",")).join(" "));line.setAttribute("fill","none");line.setAttribute("stroke",r.color);line.setAttribute("stroke-width","2");svg.append(line);for(const p of pts){const dot=document.createElementNS(ns,"circle");dot.setAttribute("cx",p[0]);dot.setAttribute("cy",p[1]);dot.setAttribute("r",3);dot.setAttribute("fill",r.color);svg.append(dot)}}})();</script>{% for s in series %}<p style="color:{{s.color}}">{{s.name}} · {{s.points|length}} relevés{% if s.points|length>=2 %} · évolution {{s.points[-1][1]-s.points[0][1]}} trophées{% endif %}</p>{% endfor %}<small>Relevés quotidiens lors des consultations, sans collecte garantie hors ligne.</small></section>{% if clans|length==2 %}<section><h2>Développement des joueurs</h2><form method="get"><input type="hidden" name="tag" value="{{tag}}"><button name="detail" value="1">Analyser les profils (jusqu’à 100 joueurs)</button></form>{% if development %}<table><tr><th>Indicateur</th>{% for d in clans %}<th>{{d.name}}</th>{% endfor %}</tr><tr><td>Profils disponibles</td>{% for d in development %}<td>{{d.count}} / {{d.total}}</td>{% endfor %}</tr><tr><td>HDV moyen</td>{% for d in development %}<td>{{'%.1f'|format(d.hdv) if d.hdv is not none else 'Indisponible'}} ({{d.hdv_count}} profils)</td>{% endfor %}</tr>{% for k,label in [('heroes','Héros'),('troops','Troupes'),('spells','Sorts'),('heroEquipment','Équipements')] %}<tr><td>{{label}}</td>{% for d in development %}<td>{{'%.1f %%'|format(d.scores[k][0]) if d.scores[k][0] is not none else 'Indisponible'}} ({{d.scores[k][1]}} profils)</td>{% endfor %}</tr>{% endfor %}</table><h3>Répartition HDV</h3>{% for d in development %}<h4>{{clans[loop.index0].name}}</h4>{% for h,n in d.distribution|dictsort(reverse=true) %}<p>HDV {{h}} · {{n}} <progress value="{{n}}" max="{{d.total or 1}}"></progress></p>{% endfor %}{% endfor %}<small>Héros : mêmes barèmes HDV pour les deux clans. Autres unités : maximum fourni par Supercell, pas nécessairement celui de l’HDV. Seuls les profils exploitables sont comptés.</small>{% endif %}</section>{% endif %}{% endif %}""",raw=raw[:16],tag=tag,errors=errors,favorites=favorites,clans=clans,summaries=summaries,labels=labels,development=development,raws=raws,days=days,own_tag=TAG,radar=radar,edges=edges,colors=colors,series=series,radar_polygon=rival_polygon)
 
 @app.route("/compare")
 @auth
