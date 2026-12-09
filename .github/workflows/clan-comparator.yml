@@ -1,0 +1,30 @@
+name: Clan comparator validation
+on: [push]
+jobs:
+  comparator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile app.py
+      - run: |
+          python - <<'PY'
+          import app
+          assert app.rival_tag(' #2gjcvqp2p ') == '#2GJCVQP2P'
+          assert app.rival_tag('../bad') is None
+          a=[None]*15
+          b=[None]*15
+          a[2]=100
+          b[2]=200
+          radar,edges=app.rival_analysis([a,b])
+          assert radar[0][0]==50 and radar[1][0]==100
+          assert radar[0][1] is None
+          assert 'retard' in edges[0]
+          assert len(app.rival_polygon([100]*6).split())==6
+          with app.app.test_client() as client:
+              assert client.get('/clan-compare').status_code in (302,303)
+              assert client.post('/clan-compare/favorite').status_code in (302,303)
+          PY
