@@ -89,4 +89,9 @@ jobs:
           assert a['integrity']==b['integrity']
           assert a['integrity']!=d['integrity']
           assert a['integrity']['test']['rows']==2
+          assert app.verify_backup_manifest(a)
+          assert not app.verify_backup_manifest({'format':'wars-team-data-v1','tables':{'test':[{'n':9}]},'integrity':a['integrity']})
+          assert not app.verify_backup_manifest(None)
+          assert dict(app.system_metrics({}))['Cache direct']=='Pas de mesure'
+          assert dict(app.system_metrics({'calls':8,'hits':6,'fetch_count':2,'fetch_ms':100}))['Cache direct']=='75.0 %'
           PY
