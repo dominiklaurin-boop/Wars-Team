@@ -334,34 +334,55 @@ def monthly():
             for w,err in pool.map(fetch,tags):
                 if err: errors.append(err)
                 else: observe_war(w,"cwl",group.get("season"))
-    records=[w for (k,_,_), (m,w) in list(monthly_observed.items()) if k==kind and m==month]
-    durable=False
-    if os.environ.get("DATABASE_URL"):
+    from datetime import date,timedelta
+    try: first=date.fromisoformat(month+"-01")
+    except ValueError: first=date.fromisoformat(current+"-01");month=current
+    previous=(first-timedelta(days=1)).strftime("%Y-%m") if first.year>1 or first.month>1 else month
+    compare=request.args.get("compare",previous)
+    try: date.fromisoformat(compare+"-01")
+    except ValueError: compare=previous
+    def load(period):
+        merged={(w.get("endTime"),w.get("opponent",{}).get("tag")):w for (k,_,_), (m,w) in list(monthly_observed.items()) if k==kind and m==period}
+        durable=False
         try:
-            records=archive_read(kind,month)
+            for w in archive_read(kind,period):
+                key=(w.get("endTime"),w.get("opponent",{}).get("tag"))
+                if key not in merged or w.get("state")=="warEnded": merged[key]=w
             durable=True
-        except Exception:
-            errors.append("Base permanente indisponible : historique temporaire.")
-    stats={}
-    for w in records:
-        for m in w["clan"].get("members",[]):
-            p=stats.setdefault(m["tag"],dict(name=m.get("name",""),attacks=0,stars=0,damage=0,missed=0,triples=0))
-            attacks=m.get("attacks",[])
-            p["name"]=m.get("name",p["name"])
-            p["attacks"]+=len(attacks)
-            p["stars"]+=sum(a.get("stars",0) for a in attacks)
-            p["damage"]+=sum(a.get("destructionPercentage",0) for a in attacks)
-            p["triples"]+=sum(a.get("stars")==3 for a in attacks)
-            if w.get("state")=="warEnded": p["missed"]+=max(0,w.get("attacksPerMember",1 if kind=="cwl" else 2)-len(attacks))
-    rows=list(stats.values())
+        except Exception: errors.append("Archives permanentes indisponibles.")
+        return list(merged.values()),durable
+    def aggregate(records):
+        stats={}
+        for w in records:
+            for m in w.get("clan",{}).get("members",[]):
+                p=stats.setdefault(m["tag"],dict(tag=m["tag"],name=m.get("name",""),attacks=0,stars=0,damage=0,missed=0,triples=0))
+                attacks=m.get("attacks",[])
+                p["attacks"]+=len(attacks)
+                p["stars"]+=sum(a.get("stars",0) for a in attacks)
+                p["damage"]+=sum(a.get("destructionPercentage",0) for a in attacks)
+                p["triples"]+=sum(a.get("stars")==3 for a in attacks)
+                if w.get("state")=="warEnded": p["missed"]+=max(0,w.get("attacksPerMember",1 if kind=="cwl" else 2)-len(attacks))
+        for p in stats.values():
+            n=p["attacks"]
+            p["average"]=p["stars"]/n if n else None
+            p["percent"]=p["damage"]/n if n else None
+            p["rate"]=100*p["triples"]/n if n else None
+        return stats
+    def summary(stats):
+        n=sum(p["attacks"] for p in stats.values())
+        stars=sum(p["stars"] for p in stats.values())
+        triples=sum(p["triples"] for p in stats.values())
+        return dict(attacks=n,stars=stars,triples=triples,percent=sum(p["damage"] for p in stats.values())/n if n else None,rate=100*triples/n if n else None,average=stars/n if n else None,missed=sum(p["missed"] for p in stats.values()))
+    records,durable=load(month)
+    older,old_durable=load(compare)
+    stats=aggregate(records);old=aggregate(older)
+    rows=sorted(stats.values(),key=lambda p:(-p["stars"],-p["damage"],p["name"].casefold()))
     for p in rows:
-        p["average"]=p["stars"]/p["attacks"] if p["attacks"] else None
-        p["percent"]=p["damage"]/p["attacks"] if p["attacks"] else None
-    sort=request.args.get("sort","stars")
-    if sort not in ("stars","percent","average","attacks","missed","triples"): sort="stars"
-    rows.sort(key=lambda p:(p[sort] if p[sort] is not None else -1,p["stars"],p["damage"]),reverse=True)
-    total=sum(p["attacks"] for p in rows)
-    return page("""<div class="hero"><div class="eyebrow">WARS TEAM ULTIMATE</div><h2>Performances mensuelles</h2><p>Guerres classiques et ligues de guerre</p></div><section><form method="get" class="filters"><label>Mode<select name="kind"><option value="cwl" {% if kind=="cwl" %}selected{% endif %}>Ligue CWL</option><option value="war" {% if kind=="war" %}selected{% endif %}>Guerres classiques</option></select></label><label>Mois<input type="month" name="month" value="{{month}}" required></label><label>Classement<select name="sort">{% for k,l in [("stars","Étoiles"),("percent","Destruction moyenne"),("average","Étoiles par attaque"),("attacks","Attaques"),("triples","Attaques 3 étoiles"),("missed","Attaques manquées")] %}<option value="{{k}}" {% if sort==k %}selected{% endif %}>{{l}}</option>{% endfor %}</select></label><button>Afficher</button></form><p class="warn">{% if durable %}Historique permanent connecté : guerres observées et enregistrées.{% else %}Historique temporaire : uniquement les guerres observées depuis le dernier redémarrage.{% endif %} Les anciennes attaques ne sont pas récupérables via le journal classique. Les guerres en cours sont provisoires.</p>{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}<p>{{records|length}} guerre(s) observée(s), dont {{finished}} terminée(s).</p></section><div class="cards"><div class="stat">Étoiles<h2>{{stars}}</h2></div><div class="stat">Attaques<h2>{{total}}</h2></div><div class="stat">Destruction moyenne<h2>{{"%.1f"|format(damage/total) if total else "—"}}{% if total %} %{% endif %}</h2></div></div><section><h2>Classement individuel</h2>{% if rows %}<table><tr><th>Rang</th><th>Joueur</th><th>Attaques</th><th>Étoiles</th><th>Destruction moy.</th><th>Étoiles / attaque</th><th>3 étoiles</th><th>Manquées (guerres terminées)</th></tr>{% for p in rows %}<tr><td>{{loop.index}}</td><td>{{p.name}}</td><td>{{p.attacks}}</td><td>{{p.stars}} ★</td><td>{{"%.1f"|format(p.percent) if p.percent is not none else "—"}}{% if p.percent is not none %} %{% endif %}</td><td>{{"%.2f"|format(p.average) if p.average is not none else "—"}}</td><td>{{p.triples}}</td><td>{{p.missed}}</td></tr>{% endfor %}</table><h2>Destruction moyenne</h2>{% for p in rows if p.percent is not none %}<p>{{p.name}} · {{"%.1f"|format(p.percent)}} %</p><div class="bar" style="width:{{p.percent}}%" title="{{p.percent}} %"></div>{% endfor %}{% else %}<p>Aucune guerre observée pour cette période.</p>{% endif %}</section><small>Étoiles cumulées sur toutes les attaques individuelles, pas le score officiel du clan. Guerres classiques regroupées par mois de fin UTC, CWL par saison.</small>""",durable=durable,kind=kind,month=month,sort=sort,errors=errors,records=records,finished=sum(w.get("state")=="warEnded" for w in records),rows=rows,total=total,stars=sum(p["stars"] for p in rows),damage=sum(p["damage"] for p in rows))
+        q=old.get(p["tag"])
+        p["delta"]=p["percent"]-q["percent"] if q and q["percent"] is not None and p["percent"] is not None else None
+    podium=[p for p in rows if p["attacks"]][:3]
+    metrics=[("stars","Étoiles"),("percent","Destruction moyenne (%)"),("average","Étoiles / attaque"),("attacks","Attaques"),("triples","3 étoiles"),("rate","Taux de 3 étoiles (%)"),("missed","Manquées")]
+    return page("""<style>.mp-podium{display:flex;gap:12px;align-items:stretch;margin:16px 0}.mp-medal{flex:1;min-width:0;background:linear-gradient(145deg,#30291f,#252831);border:1px solid #cba454;border-radius:12px;padding:16px;text-align:center;overflow-wrap:anywhere}.mp-medal:nth-child(2){border-color:#bfc2ca}.mp-medal:nth-child(3){border-color:#bd895e}.mp-medal strong{font-size:28px;color:#e8c17a}.mp-chart{display:grid;gap:9px}.mp-track{height:9px;background:#41414a;border-radius:8px;overflow:hidden}.mp-fill{height:100%;background:#cba454}.mp-table{overflow-x:auto}.mp-table table{min-width:760px}.mp-table tr[hidden]{display:none}.mp-tools{display:flex;gap:8px;flex-wrap:wrap}.mp-tools input,.mp-tools select{margin:0}@media(max-width:650px){.mp-medal{padding:8px}.mp-medal strong{font-size:21px}}</style><div class="hero"><div class="eyebrow">V16.4 · MONTHLY PERFORMANCE</div><h2>Performances mensuelles</h2><p>Classements individuels et évolution</p></div><section><form method="get" class="filters"><label>Mode<select name="kind"><option value="cwl" {% if kind=='cwl' %}selected{% endif %}>Ligue CWL</option><option value="war" {% if kind=='war' %}selected{% endif %}>Guerres classiques</option></select></label><label>Mois<input type="month" name="month" value="{{month}}" required></label><label>Comparer avec<input type="month" name="compare" value="{{compare}}" required></label><button>Afficher</button></form><p>{{records|length}} guerre(s) observée(s), dont {{finished}} terminée(s). {% if durable %}Archives connectées.{% else %}Historique temporaire.{% endif %}</p>{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}</section><div class="cards">{% for key,label in metrics %}<div class="stat">{{label}}<h2>{{'%.1f'|format(totals[key]) if totals[key] is not none and key in ['percent','average','rate'] else totals[key] if totals[key] is not none else '—'}}</h2></div>{% endfor %}</div><section><h2>Podium · étoiles cumulées</h2><div class="mp-podium">{% for p in podium %}<article class="mp-medal"><strong>{{['♛','②','③'][loop.index0]}}</strong><h3>{{p.name}}</h3><strong>{{p.stars}} ★</strong><p>{{p.triples}} triples · {{p.attacks}} attaques</p></article>{% else %}<p>Aucune attaque observée.</p>{% endfor %}</div></section><section><h2>Comparaison des mois</h2><div class="mp-table"><table><tr><th>Indicateur</th><th>{{month}}</th><th>{{compare}}</th><th>Écart</th></tr>{% for k,label in metrics %}<tr><td>{{label}}</td><td>{{'%.1f'|format(totals[k]) if records and totals[k] is not none else '—'}}</td><td>{{'%.1f'|format(prior[k]) if older and prior[k] is not none else '—'}}</td><td>{{'%+.1f'|format(totals[k]-prior[k]) if records and older and totals[k] is not none and prior[k] is not none else '—'}}</td></tr>{% endfor %}</table></div><small>{{older|length}} guerre(s) observée(s) pour le mois comparé. Les écarts de taux sont en points de pourcentage. Les périodes peuvent avoir une couverture différente.</small></section><section><h2>Classement et graphique interactif</h2><div class="mp-tools"><input id="mp-search" placeholder="Rechercher un joueur"><select id="mp-metric">{% for k,label in metrics %}<option value="{{k}}">{{label}}</option>{% endfor %}</select></div><div id="mp-chart" class="mp-chart"></div><div class="mp-table"><table><thead><tr><th>Rang</th><th>Joueur</th><th>Attaques</th><th>Étoiles</th><th>Destruction</th><th>★ / attaque</th><th>3 étoiles</th><th>Taux 3★</th><th>Manquées</th><th>Écart destruction (pts)</th></tr></thead><tbody id="mp-rows">{% for p in rows %}<tr data-name="{{p.name}}" {% for k,label in metrics %}data-{{k}}="{{p[k] if p[k] is not none else -1}}"{% endfor %}><td>{{loop.index}}</td><td>{{p.name}}</td><td>{{p.attacks}}</td><td>{{p.stars}}</td><td>{{'%.1f'|format(p.percent) if p.percent is not none else '—'}}</td><td>{{'%.2f'|format(p.average) if p.average is not none else '—'}}</td><td>{{p.triples}}</td><td>{{'%.1f'|format(p.rate) if p.rate is not none else '—'}}</td><td>{{p.missed}}</td><td>{{'%+.1f'|format(p.delta) if p.delta is not none else '—'}}</td></tr>{% endfor %}</tbody></table></div></section><small>Étoiles individuelles cumulées, distinctes du score officiel du clan. Guerres classiques par mois de fin UTC, CWL par saison. Les guerres en cours sont provisoires; seules les guerres terminées comptent pour les attaques manquées.</small><script>(()=>{const body=document.getElementById('mp-rows'),rows=Array.from(body.rows),metric=document.getElementById('mp-metric'),search=document.getElementById('mp-search'),chart=document.getElementById('mp-chart');function update(){const k=metric.value;rows.sort((a,b)=>Number(b.dataset[k])-Number(a.dataset[k]));const visible=rows.filter(r=>r.dataset.name.toLowerCase().includes(search.value.toLowerCase()));rows.forEach((r,i)=>{r.cells[0].textContent=i+1;r.hidden=!visible.includes(r);body.appendChild(r)});chart.replaceChildren();const max=['percent','rate'].includes(k)?100:k==='average'?3:Math.max(1,...visible.map(r=>Number(r.dataset[k])));visible.filter(r=>Number(r.dataset[k])>=0).slice(0,10).forEach(r=>{const v=Number(r.dataset[k]),box=document.createElement('div'),label=document.createElement('div'),track=document.createElement('div'),fill=document.createElement('div');label.textContent=r.dataset.name+' · '+v.toLocaleString('fr-CA',{maximumFractionDigits:2});track.className='mp-track';fill.className='mp-fill';fill.style.width=Math.min(100,100*v/max)+'%';track.append(fill);box.append(label,track);chart.append(box)})}metric.onchange=update;search.oninput=update;update()})()</script>""",kind=kind,month=month,compare=compare,records=records,older=older,durable=durable,errors=errors,finished=sum(w.get("state")=="warEnded" for w in records),rows=rows,podium=podium,metrics=metrics,totals=summary(stats),prior=summary(old))
 
 _progress_lock=threading.Lock()
 _progress_last=0
