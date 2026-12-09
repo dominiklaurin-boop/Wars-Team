@@ -375,8 +375,50 @@ def leaguewar(tag):
 @app.route("/capital")
 @auth
 def capital():
+    from psycopg.types.json import Jsonb
     d,e=api(clanpath("/capitalraidseasons?limit=5"))
-    return page('<h2>Raids de capitale</h2><p>{{e or ""}}</p>{% for r in d.get("items",[]) %}<section><h3>{{r.startTime}} · {{r.state}}</h3><p>Or de capitale : {{r.capitalTotalLoot}}</p><table><tr><th>Joueur</th><th>Attaques</th><th>Or</th></tr>{% for m in r.get("members",[])|sort(attribute="capitalResourcesLooted",reverse=true) %}<tr><td>{{m.name}}</td><td>{{m.attacks}}</td><td>{{m.capitalResourcesLooted}}</td></tr>{% endfor %}</table></section>{% endfor %}',d=d,e=e)
+    raids={r["startTime"]:r for r in d.get("items",[]) if isinstance(r,dict) and r.get("startTime")}
+    archive_error=""
+    try:
+        with db() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS capital_raid_archive (start_time text PRIMARY KEY, payload jsonb NOT NULL)")
+            if not e:
+                for key,r in raids.items():
+                    if r.get("state")=="ended":
+                        conn.execute("INSERT INTO capital_raid_archive VALUES (%s,%s) ON CONFLICT(start_time) DO NOTHING",(key,Jsonb(r)))
+            for key,r in conn.execute("SELECT start_time,payload FROM capital_raid_archive ORDER BY start_time DESC").fetchall():
+                raids[key]=r
+    except Exception:
+        archive_error="Archives indisponibles : historique partiel."
+    weekends=sorted(raids,reverse=True)
+    selected=request.args.get("week",weekends[0] if weekends else "")
+    if selected and selected not in raids: abort(400)
+    raid=raids.get(selected,{})
+    ended=raid.get("state")=="ended"
+    rows=[]
+    for m in raid.get("members",[]):
+        used=m.get("attacks",0)
+        limit=m.get("attackLimit")
+        bonus=m.get("bonusAttackLimit")
+        capacity=limit+bonus if isinstance(limit,int) and isinstance(bonus,int) else None
+        rows.append(dict(name=m.get("name","—"),tag=m.get("tag",""),used=used,loot=m.get("capitalResourcesLooted",0),capacity=capacity,unused=max(0,capacity-used) if capacity is not None else None))
+    by_loot=sorted(rows,key=lambda p:(-p["loot"],-p["used"],p["name"].casefold()))
+    by_attacks=sorted(rows,key=lambda p:(-p["used"],-p["loot"],p["name"].casefold()))
+    trend=[dict(key=k,loot=raids[k].get("capitalTotalLoot",0),attacks=raids[k].get("totalAttacks",0),participants=len(raids[k].get("members",[]))) for k in weekends if raids[k].get("state")=="ended"]
+    peak=max((r["loot"] for r in trend),default=1) or 1
+    participation={}
+    for k in weekends:
+        r=raids[k]
+        if r.get("state")!="ended": continue
+        for m in r.get("members",[]):
+            if not m.get("tag"): continue
+            p=participation.setdefault(m["tag"],dict(name=m.get("name","—"),used=0,capacity=0,weekends=0))
+            p["weekends"]+=1
+            limit=m.get("attackLimit"); bonus=m.get("bonusAttackLimit")
+            if isinstance(limit,int) and isinstance(bonus,int):
+                p["used"]+=m.get("attacks",0); p["capacity"]+=limit+bonus
+    participants=sorted(participation.values(),key=lambda p:(-p["weekends"],p["name"].casefold()))
+    return page("""<div class="hero"><div class="eyebrow">V21.2 · CAPITAL ULTIMATE</div><h2>Quartier général des raids</h2><p>Historique des week-ends et performances individuelles</p></div><p class="warn">{{e or ""}} {{archive_error}}</p><section><form method="get"><label>Week-end<select name="week">{% for k in weekends %}<option value="{{k}}" {% if k==selected %}selected{% endif %}>{{k[:4]}}-{{k[4:6]}}-{{k[6:8]}}</option>{% endfor %}</select></label><button>Afficher</button></form><div class="cards"><div class="stat">Or de capitale<h2>{{raid.get("capitalTotalLoot","—")}}</h2></div><div class="stat">Attaques<h2>{{raid.get("totalAttacks","—")}}</h2></div><div class="stat">Participants<h2>{{rows|length}}</h2></div><div class="stat">État<h2>{{"Terminé" if ended else raid.get("state","—")}}</h2></div></div><h2>Podium de l’or</h2><div class="podium">{% for p in by_loot[:3] %}<article><h2>{{["🥇","🥈","🥉"][loop.index0]}}</h2><b>{{p.name}}</b><p>{{p.loot}} or</p></article>{% endfor %}</div><h2>Classement par or</h2><table><thead><tr><th>Joueur</th><th>Or</th><th>Attaques</th><th>{{"Non utilisées" if ended else "Restantes"}}</th><th>Utilisation</th></tr></thead><tbody>{% for p in by_loot %}<tr><td>{{p.name}}</td><td>{{p.loot}}</td><td>{{p.used}} / {{p.capacity if p.capacity is not none else "—"}}</td><td>{{p.unused if p.unused is not none else "—"}}</td><td>{{"%.0f"|format(100*p.used/p.capacity) if p.capacity else "—"}}{% if p.capacity %}%{% endif %}</td></tr>{% endfor %}</tbody></table><h2>Classement par nombre d’attaques</h2>{% for p in by_attacks %}<p>{{loop.index}}. {{p.name}} · {{p.used}} attaques</p>{% endfor %}<p>Seuls les participants déclarés par Supercell sont évalués. Les membres absents du relevé ne sont pas considérés comme ayant manqué des attaques.</p></section><section><h2>Comparaison des week-ends terminés</h2><table><tr><th>Début UTC</th><th>Or</th><th>Attaques</th><th>Participants</th></tr>{% for r in trend %}<tr><td>{{r.key[:8]}}</td><td>{{r.loot}}<div class="bar" style="width:{{100*r.loot/peak}}%"></div></td><td>{{r.attacks}}</td><td>{{r.participants}}</td></tr>{% endfor %}</table><h2>Participation historique</h2><table><tr><th>Joueur</th><th>Week-ends observés</th><th>Attaques utilisées / capacité connue</th><th>Taux d’utilisation</th></tr>{% for p in participants %}<tr><td>{{p.name}}</td><td>{{p.weekends}}</td><td>{{p.used}} / {{p.capacity}}</td><td>{{"%.1f"|format(100*p.used/p.capacity) if p.capacity else "—"}}{% if p.capacity %}%{% endif %}</td></tr>{% endfor %}</table><p>Historique limité aux raids récupérés par le site. Le taux mesure l’utilisation des attaques disponibles, pas la présence à tous les week-ends.</p></section>""",e=e,archive_error=archive_error,weekends=weekends,selected=selected,raid=raid,ended=ended,rows=rows,by_loot=by_loot,by_attacks=by_attacks,trend=trend,peak=peak,participants=participants)
 
 @app.route("/warlog")
 @auth
