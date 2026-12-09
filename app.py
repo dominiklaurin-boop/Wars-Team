@@ -1069,7 +1069,7 @@ def archive_donations(data, observed_at):
                 cur.executemany("INSERT INTO donation_observations VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",rows)
     except Exception: app.logger.warning("Donation archive unavailable")
 
-@app.route("/championship")
+@app.route("/championship",methods=["GET","POST"])
 @auth
 def championship():
     from datetime import date, timedelta
@@ -1118,7 +1118,7 @@ def championship():
             ("triples","Maître des 3 étoiles",[p for p in rows if p["triples"]>0])]:
             if eligible:
                 best=max(p[key] for p in eligible)
-                awards.append(dict(label=label,names=[p["name"] for p in eligible if p[key]==best],value=best,key=key))
+                awards.append(dict(label=label,winners=[dict(tag=p["tag"],name=p["name"]) for p in eligible if p[key]==best],names=[p["name"] for p in eligible if p[key]==best],value=best,key=key))
     donation_rows={}; progress_rows={}; extra_errors=[]
     if month==datetime.now(timezone.utc).strftime("%Y-%m"):
         clan,clan_error=api(clanpath())
@@ -1150,7 +1150,7 @@ def championship():
     for label,key,items in [("Meilleur donateur","donations",donation_rank),("Meilleure progression","progress",progress_rank)]:
         if items and items[0]["value"]>0:
             best=items[0]["value"]
-            awards.append(dict(label=label,key=key,value=best,names=[p["name"] for p in items if p["value"]==best]))
+            awards.append(dict(label=label,key=key,value=best,winners=[dict(tag=p["tag"],name=p["name"]) for p in items if p["value"]==best],names=[p["name"] for p in items if p["value"]==best]))
     combined=[]
     if not errors and not extra_errors:
         dm={p["tag"]:p["value"] for p in donation_rank}
@@ -1166,13 +1166,55 @@ def championship():
             combined.sort(key=lambda p:(-p["score"],p["name"].casefold()))
             if combined:
                 best=combined[0]["score"]
-                awards.append(dict(label="Joueur du mois",key="overall",value=best,names=[p["name"] for p in combined if p["score"]==best]))
+                awards.append(dict(label="Joueur du mois",key="overall",value=best,winners=[dict(tag=p["tag"],name=p["name"]) for p in combined if p["score"]==best],names=[p["name"] for p in combined if p["score"]==best]))
     rank=0; previous=None
     for i,p in enumerate(rows,1):
         if p["points"]!=previous: rank=i
         p["rank"]=rank
         previous=p["points"]
-    return page("""<div class="hero"><div class="eyebrow">V19.2 · CLAN CHAMPIONSHIP</div><h2>Championnat mensuel Wars Team</h2><p>GDC et CWL · points et distinctions virtuelles</p></div><section><form method="get"><label>Mois <input type="month" name="month" value="{{month}}" required></label><button>Afficher</button></form><p>Classement {{'provisoire' if current else 'recalculé'}} depuis les guerres terminées archivées. Les anciens membres ayant participé sont inclus.</p>{% for e in errors %}<p class="warn">{{e}}</p>{% endfor %}</section><div class="cards">{% for a in awards %}<div class="stat"><small>★ {{a.label}}</small><h2>{{a.names|join(" · ")}}</h2><p>{{"%.2f"|format(a.value) if a.key=="average" else ("%.1f %%"|format(a.value) if a.key=="reliability" else a.value)}}</p></div>{% else %}<p>Aucune distinction calculable avec les données disponibles.</p>{% endfor %}</div><section><h2>Classement par points</h2><div style="overflow-x:auto"><table><thead><tr><th>Rang</th><th>Joueur</th><th>Points</th><th>Guerres</th><th>Attaques</th><th>Étoiles</th><th>Triples</th><th>Manquées</th><th>Fiabilité</th></tr></thead><tbody>{% for p in rows %}<tr><td>{{p.rank}}</td><td>{{p.name}}</td><td><b>{{p.points}}</b></td><td>{{p.wars}}</td><td>{{p.used}} / {{p.expected}}</td><td>{{p.stars}}</td><td>{{p.triples}}</td><td>{{p.missed}}</td><td>{{"%.1f %%"|format(p.reliability) if p.reliability is not none else "—"}}</td></tr>{% else %}<tr><td colspan="9">Aucune guerre terminée archivée pour ce mois.</td></tr>{% endfor %}</tbody></table></div></section><section><h2>Dons et progression observés</h2>{% for e in extra_errors %}<p class="warn">{{e}}</p>{% endfor %}{% for label,items in [("Dons observés",donation_rank),("Niveaux gagnés",progress_rank)] %}<h3>{{label}}</h3><table><thead><tr><th>Joueur</th><th>Points observés</th><th>Relevés</th></tr></thead><tbody>{% for p in items %}<tr><td>{{p.name}}</td><td>{{p.value}}</td><td>{{p.count}}</td></tr>{% else %}<tr><td colspan="3">Au moins deux relevés nécessaires.</td></tr>{% endfor %}</tbody></table>{% endfor %}<p>Dons : somme des hausses entre relevés du mois, hors premier compteur et baisses. Les remises à zéro et périodes non observées peuvent sous-estimer les dons. Progression : écarts positifs des niveaux déjà connus entre relevés du mois.</p><h3>Joueur du mois · classement combiné</h3><table><thead><tr><th>Joueur</th><th>Score /100</th><th>Dons observés</th><th>Niveaux gagnés</th></tr></thead><tbody>{% for p in combined %}<tr><td>{{p.name}}</td><td>{{p.score}}</td><td>{{p.donations}}</td><td>{{p.gains}}</td></tr>{% else %}<tr><td colspan="4">Données insuffisantes pour le classement combiné.</td></tr>{% endfor %}</tbody></table><p>50 % points de guerre, 25 % dons, 25 % progression, normalisés par les meilleurs résultats observés de chaque catégorie. Minimum cinq attaques et deux relevés dans chaque historique. Classement provisoire.</p></section><section><h2>Barème du championnat</h2><p>3 points par étoile, 2 points supplémentaires par triple, 1 point par guerre sans attaque manquée, moins 3 points par attaque manquée. Total minimum : zéro. Les égalités partagent le même rang.</p><p>Meilleur attaquant : moyenne d'étoiles sur au moins 5 attaques. Fiabilité : proportion de guerres complètes sur au moins 5 guerres. Maître des triples : nombre de triples. Les ex aequo partagent les distinctions. Les archives peuvent être incomplètes.</p></section>""",month=month,current=month==datetime.now(timezone.utc).strftime("%Y-%m"),rows=rows,awards=awards,errors=errors,extra_errors=extra_errors,donation_rank=donation_rank,progress_rank=progress_rank,combined=combined)
+    from werkzeug.security import check_password_hash
+    from psycopg.types.json import Jsonb
+    current_month=datetime.now(timezone.utc).strftime("%Y-%m")
+    admin=session.get("username","").casefold()=="kinim0d1"
+    frozen=None; hall_error=None; annual=[]; history=[]; totals={}
+    year=request.args.get("year",month[:4])
+    if not re.fullmatch(r"[0-9]{4}",year): abort(400)
+    try:
+        with db() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS championship_final (month text PRIMARY KEY, payload jsonb NOT NULL, validated_at timestamptz NOT NULL DEFAULT now(), validator text NOT NULL)")
+            if request.method=="POST":
+                if not admin or not hmac.compare_digest(request.form.get("csrf",""),session.get("csrf","!")): abort(403)
+                code=request.form.get("admin_code","")
+                configured=os.environ.get("ADMIN_HISTORY_HASH","")
+                if not configured or len(code)>256 or not check_password_hash(configured,code):
+                    time.sleep(2)
+                    abort(403)
+                if month>=current_month or errors or extra_errors or not awards or request.form.get("confirm")!="yes": abort(400)
+                payload=dict(rows=rows,awards=awards,donation_rank=donation_rank,progress_rank=progress_rank,combined=combined,version="19.3")
+                conn.execute("INSERT INTO championship_final(month,payload,validator) VALUES (%s,%s,%s) ON CONFLICT(month) DO NOTHING",(month,Jsonb(payload),session["username"]))
+            saved=conn.execute("SELECT payload,validated_at,validator FROM championship_final WHERE month=%s",(month,)).fetchone()
+            annual=conn.execute("SELECT month,payload,validated_at,validator FROM championship_final WHERE month LIKE %s ORDER BY month DESC",(year+"-%",)).fetchall()
+            all_saved=conn.execute("SELECT month,payload FROM championship_final ORDER BY month DESC").fetchall()
+        if saved:
+            frozen=saved[1:]
+            rows=saved[0]["rows"]; awards=saved[0]["awards"]; donation_rank=saved[0]["donation_rank"]; progress_rank=saved[0]["progress_rank"]; combined=saved[0]["combined"]
+        for period,payload in all_saved:
+            for award in payload.get("awards",[]):
+                for winner in award.get("winners",[]):
+                    tag=winner["tag"]
+                    item=totals.setdefault(tag,dict(tag=tag,name=winner["name"],count=0))
+                    item["count"]+=1
+                    history.append(dict(month=period,tag=tag,name=winner["name"],label=award["label"]))
+    except Exception as exc:
+        from werkzeug.exceptions import HTTPException
+        if isinstance(exc,HTTPException): raise
+        hall_error="Panthéon indisponible : validation ou lecture non confirmée."
+    if request.method=="POST" and not hall_error: return redirect("/championship?month="+month)
+    leaders=sorted(totals.values(),key=lambda p:(-p["count"],p["name"].casefold(),p["tag"]))
+    selected_tag=request.args.get("champion","")
+    player_history=[h for h in history if not selected_tag or h["tag"]==selected_tag]
+    podium=[p for p in rows if p["rank"]<=3]
+    return page("""<div class="hero"><div class="eyebrow">V19.3 · CLAN CHAMPIONSHIP</div><h2>Championnat mensuel Wars Team</h2><p>GDC et CWL · points et distinctions virtuelles</p></div><section><form method="get"><label>Mois <input type="month" name="month" value="{{month}}" required></label><button>Afficher</button></form><p>Classement {{'validé et figé' if frozen else 'provisoire'}} depuis les guerres terminées archivées. Les anciens membres ayant participé sont inclus.</p>{% for e in errors %}<p class="warn">{{e}}</p>{% endfor %}</section><style>.hof-podium{display:flex;flex-wrap:wrap;gap:12px;justify-content:center}.hof-medal{flex:1;min-width:140px;text-align:center;padding:20px;border:1px solid #cba454;border-radius:12px;background:#252831}.hof-medal[data-rank="2"]{border-color:#c6cbd5}.hof-medal[data-rank="3"]{border-color:#c58c61}</style>{% if hall_error %}<p class="warn">{{hall_error}}</p>{% endif %}{% if frozen %}<p>Palmarès figé le {{frozen[0]}} par {{frozen[1]}}.</p>{% elif admin and not current and not errors and not extra_errors and awards and not hall_error %}<section><h2>Validation définitive</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><label><input type="checkbox" name="confirm" value="yes" required> Je confirme les résultats observés, même si les archives sont incomplètes. Validation irréversible depuis le site.</label><button>Figer le palmarès</button></form></section>{% endif %}<section><h2>Podium du championnat</h2><div class="hof-podium">{% for p in podium %}<article class="hof-medal" data-rank="{{p.rank}}"><h2>{{ {1:"🥇",2:"🥈",3:"🥉"}[p.rank] }}</h2><b>{{p.name}}</b><p>{{p.points}} points · rang {{p.rank}}</p></article>{% else %}<p>Aucun podium calculable.</p>{% endfor %}</div></section><div class="cards">{% for a in awards %}<div class="stat"><small>★ {{a.label}}</small><h2>{{a.names|join(" · ")}}</h2><p>{{"%.2f"|format(a.value) if a.key=="average" else ("%.1f %%"|format(a.value) if a.key=="reliability" else a.value)}}</p></div>{% else %}<p>Aucune distinction calculable avec les données disponibles.</p>{% endfor %}</div><section><h2>Classement par points</h2><div style="overflow-x:auto"><table><thead><tr><th>Rang</th><th>Joueur</th><th>Points</th><th>Guerres</th><th>Attaques</th><th>Étoiles</th><th>Triples</th><th>Manquées</th><th>Fiabilité</th></tr></thead><tbody>{% for p in rows %}<tr><td>{{p.rank}}</td><td>{{p.name}}</td><td><b>{{p.points}}</b></td><td>{{p.wars}}</td><td>{{p.used}} / {{p.expected}}</td><td>{{p.stars}}</td><td>{{p.triples}}</td><td>{{p.missed}}</td><td>{{"%.1f %%"|format(p.reliability) if p.reliability is not none else "—"}}</td></tr>{% else %}<tr><td colspan="9">Aucune guerre terminée archivée pour ce mois.</td></tr>{% endfor %}</tbody></table></div></section><section><h2>Dons et progression observés</h2>{% for e in extra_errors %}<p class="warn">{{e}}</p>{% endfor %}{% for label,items in [("Dons observés",donation_rank),("Niveaux gagnés",progress_rank)] %}<h3>{{label}}</h3><table><thead><tr><th>Joueur</th><th>Points observés</th><th>Relevés</th></tr></thead><tbody>{% for p in items %}<tr><td>{{p.name}}</td><td>{{p.value}}</td><td>{{p.count}}</td></tr>{% else %}<tr><td colspan="3">Au moins deux relevés nécessaires.</td></tr>{% endfor %}</tbody></table>{% endfor %}<p>Dons : somme des hausses entre relevés du mois, hors premier compteur et baisses. Les remises à zéro et périodes non observées peuvent sous-estimer les dons. Progression : écarts positifs des niveaux déjà connus entre relevés du mois.</p><h3>Joueur du mois · classement combiné</h3><table><thead><tr><th>Joueur</th><th>Score /100</th><th>Dons observés</th><th>Niveaux gagnés</th></tr></thead><tbody>{% for p in combined %}<tr><td>{{p.name}}</td><td>{{p.score}}</td><td>{{p.donations}}</td><td>{{p.gains}}</td></tr>{% else %}<tr><td colspan="4">Données insuffisantes pour le classement combiné.</td></tr>{% endfor %}</tbody></table><p>50 % points de guerre, 25 % dons, 25 % progression, normalisés par les meilleurs résultats observés de chaque catégorie. Minimum cinq attaques et deux relevés dans chaque historique. Classement provisoire.</p></section><section><h2>🏆 Hall of Fame</h2><h3>Joueurs les plus titrés · tous les mois validés</h3><table><thead><tr><th>Joueur</th><th>Titres</th></tr></thead><tbody>{% for p in leaders %}<tr><td>{{p.name}} · {{p.tag}}</td><td>{{p.count}}</td></tr>{% else %}<tr><td colspan="2">Aucun palmarès validé.</td></tr>{% endfor %}</tbody></table><form method="get"><input type="hidden" name="month" value="{{month}}"><label>Année <input name="year" value="{{year}}" pattern="[0-9]{4}" required></label><label>Historique individuel<select name="champion"><option value="">Tous</option>{% for p in leaders %}<option value="{{p.tag}}" {% if selected_tag==p.tag %}selected{% endif %}>{{p.name}} · {{p.tag}}</option>{% endfor %}</select></label><button>Afficher</button></form><h3>Palmarès annuel · {{year}}</h3>{% for period,payload,when,validator in annual %}<details><summary>{{period}} · {{payload.awards|length}} distinctions</summary>{% for award in payload.awards %}<p>🏅 {{award.label}} : {{award.names|join(" · ")}}</p>{% endfor %}</details>{% else %}<p>Aucun mois validé pour cette année.</p>{% endfor %}<h3>Historique des titres</h3>{% for h in player_history %}<p>{{h.month}} · {{h.name}} · {{h.label}}</p>{% else %}<p>Aucun titre enregistré.</p>{% endfor %}</section><section><h2>Barème du championnat</h2><p>3 points par étoile, 2 points supplémentaires par triple, 1 point par guerre sans attaque manquée, moins 3 points par attaque manquée. Total minimum : zéro. Les égalités partagent le même rang.</p><p>Meilleur attaquant : moyenne d'étoiles sur au moins 5 attaques. Fiabilité : proportion de guerres complètes sur au moins 5 guerres. Maître des triples : nombre de triples. Les ex aequo partagent les distinctions. Les archives peuvent être incomplètes.</p></section>""",month=month,current=month==datetime.now(timezone.utc).strftime("%Y-%m"),rows=rows,awards=awards,errors=errors,extra_errors=extra_errors,donation_rank=donation_rank,progress_rank=progress_rank,combined=combined,frozen=frozen,admin=admin,hall_error=hall_error,annual=annual,year=year,leaders=leaders,selected_tag=selected_tag,player_history=player_history,podium=podium)
 
 @app.route("/rankings")
 @auth
