@@ -1,0 +1,43 @@
+name: Wars Team validation
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile app.py
+      - run: pip install -r requirements.txt
+      - name: Offline route and template checks
+        run: |
+          python - <<'PY'
+          import ast
+          import os
+          from pathlib import Path
+          from jinja2 import Environment
+          os.environ["CHEF_PASSWORD"] = "test-only"
+          os.environ.pop("DATABASE_URL", None)
+          os.environ.pop("COC_TOKEN", None)
+          import app
+          tree = ast.parse(Path("app.py").read_text())
+          count = 0
+          for node in ast.walk(tree):
+              if isinstance(node, ast.Constant) and isinstance(node.value, str) and ("{%" in node.value or "{{" in node.value):
+                  Environment().parse(node.value)
+                  count += 1
+          print("Templates parsed:", count)
+          client = app.app.test_client()
+          assert client.get("/health").status_code == 200
+          assert client.get("/login").status_code == 200
+          for path in ["/donations", "/capital", "/progression", "/compare", "/comments", "/notifications", "/administration"]:
+              assert client.get(path).status_code in (302, 303), path
+          assert client.get("/manifest.webmanifest").status_code == 200
+          print("Offline checks passed")
+          PY
