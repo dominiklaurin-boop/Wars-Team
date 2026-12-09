@@ -76,4 +76,17 @@ jobs:
               app.cache[app.clanpath()]=(time.monotonic(),{'members':1,'memberList':members})
               app.queue_roster(members)
               assert submit.call_count==1
+          client=app.app.test_client()
+          response=client.get('/health')
+          assert response.headers['X-Frame-Options']=='DENY'
+          assert response.headers['X-Content-Type-Options']=='nosniff'
+          assert 'no-store' in response.headers['Cache-Control']
+          assert client.post('/login',headers={'Sec-Fetch-Site':'cross-site'}).status_code==403
+          assert client.post('/admin-backup').status_code in (302,403)
+          a=app.backup_manifest({'test':[{'n':1},{'n':2}]},'test')
+          b=app.backup_manifest({'test':[{'n':2},{'n':1}]},'test')
+          d=app.backup_manifest({'test':[{'n':3},{'n':1}]},'test')
+          assert a['integrity']==b['integrity']
+          assert a['integrity']!=d['integrity']
+          assert a['integrity']['test']['rows']==2
           PY
