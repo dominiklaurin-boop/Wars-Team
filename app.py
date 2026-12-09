@@ -211,7 +211,7 @@ small{color:#bdb9b5}progress{accent-color:#d2a75d}.bar{background:linear-gradien
 .dashboard input,.dashboard select,.dashboard textarea,.login input{font-size:16px}
 }
 @media(prefers-reduced-motion:reduce){.dashboard .unit:hover,.dashboard .stat:hover{transform:none}}
-</style></head><body class="{{ 'login' if request.path=='/login' else 'dashboard' }}"><header><h1>⚔ Wars Team</h1><div class="brand">QUARTIER GÉNÉRAL</div>{% if session.get("username") %}<p>Connecté : <strong>{{session.username}}</strong></p>{% endif %}<style>nav{gap:5px!important}nav details{margin:0;border-bottom:1px solid #ffffff12;padding:3px 0}nav summary{cursor:pointer;color:#e8c17a;font-weight:650;padding:10px 8px;list-style:none;display:flex;align-items:center;justify-content:space-between}nav summary::-webkit-details-marker{display:none}nav summary:after{content:'›';font-size:19px}nav details[open]>summary:after{transform:rotate(90deg)}nav details a{font-size:13px;padding:8px 12px!important;margin-left:8px;border-left:1px solid #a9854b55}nav a[aria-current=page]{background:#b98a3229;color:#f5d38a;border-radius:7px}nav summary:focus-visible{outline:2px solid #e8c17a}@media(max-width:700px){nav{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}nav details a{white-space:normal}}</style>{% if session.get("ok") %}<button type="button" class="wtm-menu-toggle" aria-expanded="false" aria-controls="wtm-main-nav">☰ Menu complet</button><nav id="wtm-main-nav" aria-label="Navigation principale"><a href="/" {% if request.path=="/" %}aria-current="page"{% endif %}>◆ Tableau de bord</a>{% for group,links in [("⚔ Guerres et CWL",[("/war","Guerre actuelle"),("/warlog","Historique guerres"),("/cwl","Ligue CWL"),("/monthly","Performances mensuelles"),("/war-intelligence","War Intelligence")]),("👥 Gestion du clan",[("/members","Gestion des membres"),("/recruitment","Recrutement et essais"),("/member-evaluation","Évaluation des membres"),("/comments","Commentaires"),("/donations","Dons"),("/capital","Capitale")]),("📈 Performances",[("/progression","Progression"),("/rankings","Classements et récompenses"),("/championship","Clan Championship"),("/strategy","Stratégie"),("/strategic-assistant","Assistant stratégique"),("/compare","Comparateur"),("/clan-compare","Comparateur de clans")]),("📋 Rapports",[("/reports","Centre des rapports")]),("⚙ Administration",[("/notifications","Notifications")]+([("/administration","Paramètres"),("/login-history","Historique connexions")] if session.get("username","")|lower=="kinim0d1" else []))] %}<details {% if request.path in links|map(attribute=0)|list or (group=="👥 Gestion du clan" and request.path.startswith("/player/")) or (group=="⚔ Guerres et CWL" and request.path.startswith("/cwl/")) %}open{% endif %}><summary>{{group}}</summary>{% for path,label in links %}<a href="{{path}}" {% if request.path==path %}aria-current="page"{% endif %}>{{label}}</a>{% endfor %}</details>{% endfor %}<a href="/logout">↪ Déconnexion</a></nav>{% endif %}</header><main>{% if session.get("ok") and request.path!="/login" %}<div class="wtm-quick" aria-label="Accès rapides"><a href="/war">⚔ Guerre actuelle</a><a href="/cwl">★ Ligue CWL</a><a href="/members">▣ Disponibilités</a><a href="/notifications">♢ Alertes</a></div>{% endif %}"""+body+"""</main>{% if session.get("ok") and request.path!="/login" %}<div class="wtm-bottom" role="navigation" aria-label="Navigation mobile"><a href="/" {% if request.path=="/" %}aria-current="page"{% endif %}><span aria-hidden="true">⌂</span>Accueil</a><a href="/war" {% if request.path=="/war" or request.path.startswith("/cwl") %}aria-current="page"{% endif %}><span aria-hidden="true">⚔</span>Guerres</a><a href="/members" {% if request.path=="/members" %}aria-current="page"{% endif %}><span aria-hidden="true">♟</span>Clan</a><a href="/championship" {% if request.path=="/championship" %}aria-current="page"{% endif %}><span aria-hidden="true">★</span>Champions</a><button type="button" class="wtm-bottom-menu" aria-controls="wtm-main-nav" aria-expanded="false"><span aria-hidden="true">☰</span>Menu</button></div>{% endif %}<div class="wtm-start" aria-hidden="true"><img src="/mobile-icon/192.png" alt=""><strong>WARS TEAM</strong><small>QUARTIER GÉNÉRAL</small></div><script>(()=>{const header=document.querySelector('header'),buttons=document.querySelectorAll('.wtm-menu-toggle,.wtm-bottom-menu');buttons.forEach(b=>b.addEventListener('click',()=>{const open=header.classList.toggle('wtm-open');buttons.forEach(x=>x.setAttribute('aria-expanded',String(open)));if(open)header.scrollIntoView({block:'start'})}));try{if((matchMedia('(display-mode: standalone)').matches||navigator.standalone===true)&&!sessionStorage.getItem('wtm-started')){sessionStorage.setItem('wtm-started','1');const splash=document.querySelector('.wtm-start');splash.classList.add('wtm-show');setTimeout(()=>splash.classList.remove('wtm-show'),450)}}catch(e){}})();</script><script>if('serviceWorker' in navigator){navigator.serviceWorker.register('/mobile-sw.js').catch(()=>{})}</script><script>(()=>{const banner=document.createElement('div');banner.setAttribute('role','status');banner.style.cssText='position:fixed;top:0;left:0;right:0;z-index:1100;background:#392b24;color:#f5d38a;text-align:center;padding:12px';const update=()=>{if(!navigator.onLine){banner.textContent='Connexion perdue — données non actualisées';if(!banner.isConnected)document.body.appendChild(banner)}else if(banner.isConnected){banner.textContent='Connexion rétablie — ';const a=document.createElement('a');a.href=location.pathname+location.search;a.textContent='Actualiser';banner.appendChild(a)}};addEventListener('offline',update);addEventListener('online',update);addEventListener('pageshow',e=>{if(e.persisted)location.reload()});update()})();</script></body></html>""",**ctx)
+</style></head><body class="{{ 'login' if request.path=='/login' else 'dashboard' }}"><header><h1>⚔ Wars Team</h1><div class="brand">QUARTIER GÉNÉRAL</div>{% if session.get("username") %}<p>Connecté : <strong>{{session.username}}</strong></p>{% endif %}<style>nav{gap:5px!important}nav details{margin:0;border-bottom:1px solid #ffffff12;padding:3px 0}nav summary{cursor:pointer;color:#e8c17a;font-weight:650;padding:10px 8px;list-style:none;display:flex;align-items:center;justify-content:space-between}nav summary::-webkit-details-marker{display:none}nav summary:after{content:'›';font-size:19px}nav details[open]>summary:after{transform:rotate(90deg)}nav details a{font-size:13px;padding:8px 12px!important;margin-left:8px;border-left:1px solid #a9854b55}nav a[aria-current=page]{background:#b98a3229;color:#f5d38a;border-radius:7px}nav summary:focus-visible{outline:2px solid #e8c17a}@media(max-width:700px){nav{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}nav details a{white-space:normal}}</style>{% if session.get("ok") %}<button type="button" class="wtm-menu-toggle" aria-expanded="false" aria-controls="wtm-main-nav">☰ Menu complet</button><nav id="wtm-main-nav" aria-label="Navigation principale"><a href="/" {% if request.path=="/" %}aria-current="page"{% endif %}>◆ Tableau de bord</a>{% for group,links in [("⚔ Guerres et CWL",[("/war","Guerre actuelle"),("/warlog","Historique guerres"),("/cwl","Ligue CWL"),("/monthly","Performances mensuelles"),("/war-intelligence","War Intelligence")]),("👥 Gestion du clan",[("/members","Gestion des membres"),("/recruitment","Recrutement et essais"),("/member-evaluation","Évaluation des membres"),("/leadership-objectives","Objectifs et promotions"),("/discipline","Discipline"),("/comments","Commentaires"),("/donations","Dons"),("/capital","Capitale")]),("📈 Performances",[("/progression","Progression"),("/rankings","Classements et récompenses"),("/championship","Clan Championship"),("/strategy","Stratégie"),("/strategic-assistant","Assistant stratégique"),("/compare","Comparateur"),("/clan-compare","Comparateur de clans")]),("📋 Rapports",[("/reports","Centre des rapports")]),("⚙ Administration",[("/notifications","Notifications")]+([("/administration","Paramètres"),("/login-history","Historique connexions")] if session.get("username","")|lower=="kinim0d1" else []))] %}<details {% if request.path in links|map(attribute=0)|list or (group=="👥 Gestion du clan" and request.path.startswith("/player/")) or (group=="⚔ Guerres et CWL" and request.path.startswith("/cwl/")) %}open{% endif %}><summary>{{group}}</summary>{% for path,label in links %}<a href="{{path}}" {% if request.path==path %}aria-current="page"{% endif %}>{{label}}</a>{% endfor %}</details>{% endfor %}<a href="/logout">↪ Déconnexion</a></nav>{% endif %}</header><main>{% if session.get("ok") and request.path!="/login" %}<div class="wtm-quick" aria-label="Accès rapides"><a href="/war">⚔ Guerre actuelle</a><a href="/cwl">★ Ligue CWL</a><a href="/members">▣ Disponibilités</a><a href="/notifications">♢ Alertes</a></div>{% endif %}"""+body+"""</main>{% if session.get("ok") and request.path!="/login" %}<div class="wtm-bottom" role="navigation" aria-label="Navigation mobile"><a href="/" {% if request.path=="/" %}aria-current="page"{% endif %}><span aria-hidden="true">⌂</span>Accueil</a><a href="/war" {% if request.path=="/war" or request.path.startswith("/cwl") %}aria-current="page"{% endif %}><span aria-hidden="true">⚔</span>Guerres</a><a href="/members" {% if request.path=="/members" %}aria-current="page"{% endif %}><span aria-hidden="true">♟</span>Clan</a><a href="/championship" {% if request.path=="/championship" %}aria-current="page"{% endif %}><span aria-hidden="true">★</span>Champions</a><button type="button" class="wtm-bottom-menu" aria-controls="wtm-main-nav" aria-expanded="false"><span aria-hidden="true">☰</span>Menu</button></div>{% endif %}<div class="wtm-start" aria-hidden="true"><img src="/mobile-icon/192.png" alt=""><strong>WARS TEAM</strong><small>QUARTIER GÉNÉRAL</small></div><script>(()=>{const header=document.querySelector('header'),buttons=document.querySelectorAll('.wtm-menu-toggle,.wtm-bottom-menu');buttons.forEach(b=>b.addEventListener('click',()=>{const open=header.classList.toggle('wtm-open');buttons.forEach(x=>x.setAttribute('aria-expanded',String(open)));if(open)header.scrollIntoView({block:'start'})}));try{if((matchMedia('(display-mode: standalone)').matches||navigator.standalone===true)&&!sessionStorage.getItem('wtm-started')){sessionStorage.setItem('wtm-started','1');const splash=document.querySelector('.wtm-start');splash.classList.add('wtm-show');setTimeout(()=>splash.classList.remove('wtm-show'),450)}}catch(e){}})();</script><script>if('serviceWorker' in navigator){navigator.serviceWorker.register('/mobile-sw.js').catch(()=>{})}</script><script>(()=>{const banner=document.createElement('div');banner.setAttribute('role','status');banner.style.cssText='position:fixed;top:0;left:0;right:0;z-index:1100;background:#392b24;color:#f5d38a;text-align:center;padding:12px';const update=()=>{if(!navigator.onLine){banner.textContent='Connexion perdue — données non actualisées';if(!banner.isConnected)document.body.appendChild(banner)}else if(banner.isConnected){banner.textContent='Connexion rétablie — ';const a=document.createElement('a');a.href=location.pathname+location.search;a.textContent='Actualiser';banner.appendChild(a)}};addEventListener('offline',update);addEventListener('online',update);addEventListener('pageshow',e=>{if(e.persisted)location.reload()});update()})();</script></body></html>""",**ctx)
 
 @app.route("/manifest.webmanifest")
 def mobile_manifest():
@@ -2346,8 +2346,8 @@ def leadership_evaluation(wars):
         if not isinstance(expected,int) or expected<1: continue
         for m in w["clan"].get("members",[]):
             attacks=m.get("attacks",[])[:expected]
-            r=result.setdefault(m["tag"],dict(wars=0,expected=0,used=0,stars=0))
-            r["wars"]+=1;r["expected"]+=expected;r["used"]+=len(attacks);r["stars"]+=sum(a.get("stars",0) for a in attacks)
+            r=result.setdefault(m["tag"],dict(wars=0,expected=0,used=0,stars=0,full=0))
+            r["wars"]+=1;r["full"]+=int(len(attacks)==expected);r["expected"]+=expected;r["used"]+=len(attacks);r["stars"]+=sum(a.get("stars",0) for a in attacks)
     for r in result.values():
         r["participation"]=round(100*r["used"]/r["expected"],1)
         r["average"]=round(r["stars"]/r["used"],2) if r["used"] else None
@@ -2371,3 +2371,101 @@ def member_evaluation():
         rows.append((m,stats.get(m["tag"],{})))
     rows.sort(key=lambda r:(r[1].get("score") is not None,r[1].get("score") or 0),reverse=True)
     return page("""<div class="hero"><div class="eyebrow">V26.3 · CLAN LEADERSHIP</div><h2>Évaluation des membres</h2></div><p class="warn">{{error or ''}} {{warning}}</p><section><h2>Performance guerrière · 30 derniers jours</h2><p>Score indicatif : 60 % participation, 40 % étoiles moyennes. Minimum trois guerres terminées archivées et une attaque. Les données manquantes ne valent pas zéro.</p><table><tr><th>Membre</th><th>HDV</th><th>Guerres</th><th>Participation</th><th>Étoiles / attaque</th><th>Score /100</th></tr>{% for m,r in rows %}<tr><td>{{m.name}}</td><td>{{m.townHallLevel}}</td><td>{{r.get('wars','N/D')}}</td><td>{{r.participation ~ '%' if r else 'N/D'}}</td><td>{{r.average if r and r.average is not none else 'N/D'}}</td><td>{{r.score if r and r.score is not none else 'N/D'}}</td></tr>{% endfor %}</table><p>Évaluation consultative, limitée aux guerres archivées. Aucune sanction ni promotion automatique.</p></section>""",rows=rows,error=error,warning=warning)
+
+
+# V26.4–6
+def leadership_init(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS leadership_objectives(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,tag text NOT NULL,goal text NOT NULL,due date NOT NULL,done boolean NOT NULL DEFAULT false,actor text NOT NULL,created_at timestamptz DEFAULT now())""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS leadership_discipline(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,tag text NOT NULL,note text NOT NULL,actor text NOT NULL,resolved boolean NOT NULL DEFAULT false,created_at timestamptz DEFAULT now())""")
+
+def leadership_global(r,gains,dons):
+    if r.get("score") is None or gains is None or dons is None: return None
+    return round(.30*r["participation"]+.25*100*r["average"]/3+.20*100*r["full"]/r["wars"]+.15*min(100,gains*2)+.10*min(100,dons/10),1)
+
+@app.route("/leadership-objectives",methods=["GET","POST"])
+@auth
+def leadership_objectives():
+    from datetime import date,timedelta
+    clan,error=api(clanpath())
+    members={m["tag"]:m["name"] for m in clan.get("memberList",[])}
+    rows=[];evaluations=[];warning=""
+    if request.method=="POST" and not hmac.compare_digest(request.form.get("csrf",""),session.get("csrf","!")): abort(403)
+    try:
+        with db() as conn:
+            leadership_init(conn)
+            if request.method=="POST":
+                if request.form.get("action")=="complete":
+                    ident=int(request.form.get("id","0"))
+                    conn.execute("UPDATE leadership_objectives SET done=true WHERE id=%s",(ident,))
+                    audit_change(conn,"objectif terminé",str(ident))
+                else:
+                    tag=request.form.get("tag","")
+                    goal=request.form.get("goal","").strip()
+                    if (tag!="clan" and tag not in members) or not goal or len(goal)>500: abort(400)
+                    due=date.fromisoformat(request.form.get("due",""))
+                    conn.execute("INSERT INTO leadership_objectives(tag,goal,due,actor) VALUES (%s,%s,%s,%s)",(tag,goal,due,session["username"]))
+                    audit_change(conn,"objectif créé",tag)
+                return redirect("/leadership-objectives")
+            rows=conn.execute("SELECT id,tag,goal,due,done,actor FROM leadership_objectives ORDER BY done,due,id").fetchall()
+            cutoff=datetime.now(timezone.utc)-timedelta(days=30)
+            wars=[];snapshots=[];donations=[]
+            coverage=[True,True,True]
+            for i,(sql,args) in enumerate([
+                ("SELECT kind,payload FROM war_archive WHERE end_time >= %s AND payload->>'state'='warEnded'",(cutoff.strftime("%Y%m%dT%H%M%S"),)),
+                ("SELECT day,tag,levels FROM player_daily WHERE day >= %s ORDER BY day",(cutoff.date(),)),
+                ("SELECT observed_at,tag,donated,received FROM donation_observations WHERE observed_at >= %s ORDER BY observed_at",(cutoff,))]):
+                try:
+                    with conn.transaction():
+                        data=conn.execute(sql,args).fetchall()
+                    if i==0: wars=data
+                    elif i==1: snapshots=data
+                    else: donations=data
+                except Exception: coverage[i]=False
+            stats=leadership_evaluation(wars)
+            for tag,name in members.items():
+                totals,cov=report_totals([],snapshots,donations,tag)
+                gains=totals["gains"] if cov["progression"] else None
+                dons=totals["donated"] if cov["donations"] else None
+                r=stats.get(tag,{})
+                score=leadership_global(r,gains,dons)
+                evaluations.append((name,r,gains,dons,score))
+            evaluations.sort(key=lambda x:x[4] if x[4] is not None else -1,reverse=True)
+            if not all(coverage): warning="Certaines archives sont indisponibles."
+    except (ValueError,TypeError): abort(400)
+    except Exception as exc:
+        from werkzeug.exceptions import HTTPException
+        if isinstance(exc,HTTPException): raise
+        warning="Données indisponibles."
+    return page("""<div class="hero"><h2>Objectifs et assistant de promotion</h2></div><p class="warn">{{error or ''}} {{warning}}</p><section><h2>Évaluation globale · 30 jours</h2><p>Participation 30 %, étoiles 25 %, guerres complètes 20 %, progression 15 % (50 niveaux = maximum), dons 10 % (1000 = maximum). Minimum trois guerres et observations de progression et dons. Suggestion consultative à partir de 85 points, sans promotion automatique.</p><table><tr><th>Joueur</th><th>Fiabilité</th><th>Niveaux</th><th>Dons observés</th><th>Score</th><th>Suggestion</th></tr>{% for n,r,g,d,s in evaluations %}<tr><td>{{n}}</td><td>{{(100*r.full/r.wars)|round(1) if r else 'N/D'}}{% if r %}%{% endif %}</td><td>{{g if g is not none else 'N/D'}}</td><td>{{d if d is not none else 'N/D'}}</td><td>{{s if s is not none else 'N/D'}}</td><td>{{'À examiner' if s is not none and s>=85 else '—'}}</td></tr>{% endfor %}</table></section><section><h2>Objectifs individuels et collectifs</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><select name="tag"><option value="clan">Clan entier</option>{% for t,n in members.items() %}<option value="{{t}}">{{n}}</option>{% endfor %}</select><input name="goal" required maxlength="500" placeholder="Objectif"><input type="date" name="due" required><button>Créer</button></form>{% for id,t,g,d,done,a in rows %}<p>{{members.get(t,t)}} · {{g}} · {{d}} · {{a}} · {{'Atteint' if done else 'Échéance dépassée' if d<today else 'En cours'}}</p>{% if not done %}<form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="action" value="complete"><input type="hidden" name="id" value="{{id}}"><button>Marquer atteint</button></form>{% endif %}{% endfor %}</section>""",members=members,rows=rows,evaluations=evaluations,error=error,warning=warning,today=date.today())
+
+@app.route("/discipline",methods=["GET","POST"])
+@auth
+def discipline():
+    from werkzeug.security import check_password_hash
+    if session.get("username","").casefold()!="kinim0d1": abort(403)
+    rows=[];members={};warning=""
+    if request.method=="POST":
+        if not hmac.compare_digest(request.form.get("csrf",""),session.get("csrf","!")): abort(403)
+        secret=os.environ.get("ADMIN_HISTORY_HASH","")
+        code=request.form.get("code","")
+        if not secret or len(code)>256 or not check_password_hash(secret,code):
+            time.sleep(2)
+            abort(403)
+        clan,error=api(clanpath())
+        members={m["tag"]:m["name"] for m in clan.get("memberList",[])}
+        with db() as conn:
+            leadership_init(conn)
+            action=request.form.get("action","view")
+            if action=="add":
+                tag=request.form.get("tag","");note=request.form.get("note","").strip()
+                if tag not in members or not note or len(note)>500: abort(400)
+                conn.execute("INSERT INTO leadership_discipline(tag,note,actor) VALUES (%s,%s,%s)",(tag,note,session["username"]))
+                audit_change(conn,"avertissement",tag)
+            elif action=="resolve":
+                ident=request.form.get("id","")
+                if not ident.isdigit(): abort(400)
+                conn.execute("UPDATE leadership_discipline SET resolved=true WHERE id=%s",(int(ident),))
+                audit_change(conn,"avertissement résolu",ident)
+            elif action!="view": abort(400)
+            rows=conn.execute("SELECT id,tag,note,actor,resolved,created_at FROM leadership_discipline ORDER BY id DESC LIMIT 500").fetchall()
+    return page("""<div class="hero"><h2>Centre disciplinaire confidentiel</h2></div><section><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="password" name="code" required placeholder="Code administrateur"><button>Consulter</button></form></section>{% if request.method=='POST' %}<section><h2>Nouvel avertissement ou engagement</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="action" value="add"><select name="tag">{% for t,n in members.items() %}<option value="{{t}}">{{n}}</option>{% endfor %}</select><textarea name="note" required maxlength="500"></textarea><input type="password" name="code" required><button>Enregistrer</button></form></section><section><h2>Historique</h2>{% for id,t,n,a,resolved,stamp in rows %}<p>{{members.get(t,t)}} · {{n}} · {{a}} · {{stamp}} · {{'Résolu' if resolved else 'Ouvert'}}</p>{% if not resolved %}<form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="action" value="resolve"><input type="hidden" name="id" value="{{id}}"><input type="password" name="code" required><button>Résoudre</button></form>{% endif %}{% endfor %}</section>{% endif %}""",rows=rows,members=members)
