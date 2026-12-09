@@ -135,7 +135,7 @@ def login():
         name=request.form.get("username","").strip()
         if not re.fullmatch(r"[\w .'-]{2,40}",name):
             error="Choisis un identifiant de 2 à 40 caractères."
-        elif password and hmac.compare_digest(request.form.get("password","").encode(),password.encode()):
+        elif password and len(request.form.get("password",""))<=1024 and hmac.compare_digest(request.form.get("password","").encode(),password.encode()):
             try:
                 with db() as conn:
                     conn.execute("CREATE TABLE IF NOT EXISTS chef_identities (identifier text PRIMARY KEY, display_name text NOT NULL, first_login timestamptz NOT NULL DEFAULT now(), last_login timestamptz NOT NULL DEFAULT now(), login_count bigint NOT NULL DEFAULT 1)")
@@ -1682,7 +1682,7 @@ def administration():
     if session.get("username","").casefold()!="kinim0d1": abort(403)
     error=""
     unlocked=False
-    audit=[];counts=[]
+    audit=[];counts=[];identities=[];connections=[];diagnostics=[]
     if request.method=="POST":
         if not hmac.compare_digest(request.form.get("csrf",""),session.get("csrf","!")): abort(403)
         code=request.form.get("admin_code","")
@@ -1713,17 +1713,30 @@ def administration():
                         audit_change(conn,"barème MAX",str(hdv))
                     elif action!="view": abort(400)
                     audit=conn.execute("SELECT actor,action,target,created_at AT TIME ZONE 'America/Toronto' FROM chief_audit ORDER BY id DESC LIMIT 300").fetchall()
-                    tables=["war_archive","player_daily","member_roster","member_events","member_note_history","member_absences","player_comments","clan_settings","chief_audit","progression_goals"]
+                    tables=[r[0] for r in conn.execute("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename").fetchall()]
+                    for source,query,target in [
+                        ("Identifiants","SELECT display_name,last_login AT TIME ZONE 'America/Toronto',login_count FROM chef_identities ORDER BY last_login DESC LIMIT 300",identities),
+                        ("Connexions","SELECT display_name,connected_at AT TIME ZONE 'America/Toronto' FROM chef_login_history ORDER BY connected_at DESC LIMIT 300",connections)]:
+                        try:
+                            with conn.transaction():
+                                target.extend(conn.execute(query).fetchall())
+                        except Exception:
+                            diagnostics.append((source,"Indisponible"))
+                    diagnostics.append(("Neon","Connexion réussie"))
                     for table in tables:
                         if conn.execute("SELECT to_regclass(%s)",(table,)).fetchone()[0]:
                             from psycopg import sql
                             counts.append((table,conn.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))).fetchone()[0]))
                 with _admin_lock: _admin_cache=(0,{})
+                clan,api_error=api(clanpath())
+                diagnostics.append(("Supercell","Données accessibles (cache possible)" if not api_error and clan.get("tag")==TAG else "Indisponible"))
+                diagnostics.append(("Render","Application répond à cette requête"))
+                diagnostics.append(("Clé de session","Configurée" if os.environ.get("SECRET_KEY") else "Temporaire ou non configurée"))
             except Exception as exc:
                 from werkzeug.exceptions import HTTPException
                 if isinstance(exc,HTTPException): raise
                 error="Opération indisponible ou paramètres invalides."
-    response=app.make_response(page("""<div class="hero"><div class="eyebrow">V13 · ADMINISTRATION PRIVÉE</div><h2>Paramètres et contrôle</h2></div><p class="warn">{{error}}</p><section><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256" autocomplete="off"></label><button name="action" value="view">Consulter</button></form></section>{% if unlocked %}<section><h2>Personnalisation</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Titre du centre de commandement<input name="title" value="{{title}}" maxlength="60" required></label><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="settings">Enregistrer</button></form></section><section><h2>Barèmes MAX</h2><table>{% for hdv,vals in limits|dictsort %}<tr><td>HDV {{hdv}}</td>{% for v in vals %}<td>{{v}}</td>{% endfor %}</tr>{% endfor %}</table><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>HDV<input type="number" name="hdv" min="1" max="30" required></label>{% for label in labels %}<label>{{label}}<input type="number" name="hero{{loop.index0}}" min="0" max="300" required></label>{% endfor %}<label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="limits">Enregistrer le barème</button></form></section><section><h2>Contrôle de la base</h2>{% for table,count in counts %}<p>{{table}} · {{count}} lignes</p>{% endfor %}<form method="post" action="/admin-backup"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button>Télécharger la sauvegarde JSON</button></form></section><section><h2>Journal des modifications</h2>{% for actor,action,target,when in audit %}<p>{{when}} · {{actor}} · {{action}} · {{target}}</p>{% endfor %}<small>Identifiants déclaratifs, journal depuis V13.</small></section>{% endif %}""",error=error,unlocked=unlocked,audit=audit,counts=counts,title=settings_read().get("title","Wars Team") if unlocked else "",limits=custom_limits() if unlocked else {},labels=HERO_LABELS))
+    response=app.make_response(page("""<div class="hero"><div class="eyebrow">V21.7 · ADMINISTRATION ULTIMATE</div><h2>Paramètres et contrôle</h2></div><p class="warn">{{error}}</p><section><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256" autocomplete="off"></label><button name="action" value="view">Consulter</button></form></section>{% if unlocked %}<section><h2>Diagnostic technique</h2>{% for name,status in diagnostics %}<p>{{name}} · {{status}}</p>{% endfor %}<p>Les diagnostics ne révèlent aucune clé ni aucun mot de passe.</p></section><section><h2>Accès des chefs</h2><p>Identifiants déclaratifs : le mot de passe commun ne permet pas de vérifier leur identité.</p>{% for name,when,count in identities %}<p>{{name}} · {{when}} · {{count}} connexion(s)</p>{% endfor %}<h3>Dernières connexions</h3>{% for name,when in connections %}<p>{{when}} · {{name}}</p>{% endfor %}</section><section><h2>Personnalisation</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Titre du centre de commandement<input name="title" value="{{title}}" maxlength="60" required></label><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="settings">Enregistrer</button></form></section><section><h2>Barèmes MAX</h2><table>{% for hdv,vals in limits|dictsort %}<tr><td>HDV {{hdv}}</td>{% for v in vals %}<td>{{v}}</td>{% endfor %}</tr>{% endfor %}</table><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>HDV<input type="number" name="hdv" min="1" max="30" required></label>{% for label in labels %}<label>{{label}}<input type="number" name="hero{{loop.index0}}" min="0" max="300" required></label>{% endfor %}<label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="limits">Enregistrer le barème</button></form></section><section><h2>Contrôle de la base</h2>{% for table,count in counts %}<p>{{table}} · {{count}} lignes</p>{% endfor %}<form method="post" action="/admin-backup"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button>Télécharger la sauvegarde JSON</button></form></section><section><h2>Journal des modifications</h2>{% for actor,action,target,when in audit %}<p>{{when}} · {{actor}} · {{action}} · {{target}}</p>{% endfor %}<small>Identifiants déclaratifs, journal depuis V13.</small></section>{% endif %}""",error=error,unlocked=unlocked,audit=audit,counts=counts,identities=identities,connections=connections,diagnostics=diagnostics,title=settings_read().get("title","Wars Team") if unlocked else "",limits=custom_limits() if unlocked else {},labels=HERO_LABELS))
     response.headers["Cache-Control"]="no-store"
     return response
 
