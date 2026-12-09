@@ -94,4 +94,18 @@ jobs:
           assert not app.verify_backup_manifest(None)
           assert dict(app.system_metrics({}))['Cache direct']=='Pas de mesure'
           assert dict(app.system_metrics({'calls':8,'hits':6,'fetch_count':2,'fetch_ms':100}))['Cache direct']=='75.0 %'
+          assert app.recruitment_tag(' 2gJCVQP2P ')=='#2GJCVQP2P'
+          assert app.recruitment_tag('bad!') is None
+          assert app.recruitment_profile({'heroes':[],'townHallLevel':18},{18:[1]*6})['development'] is None
+          w={'state':'warEnded','clan':{'tag':app.TAG,'members':[{'tag':'#TEST','attacks':[{'stars':3}]}]}}
+          assert app.leadership_evaluation([('war',w)])['#TEST']['score'] is None
+          assert app.leadership_evaluation([('war',w)]*3)['#TEST']['score']==70
+          assert client.get('/recruitment').status_code==302
+          assert client.get('/member-evaluation').status_code==302
+          import inspect
+          from jinja2 import Environment
+          for fn in (app.recruitment,app.member_evaluation):
+              for constant in inspect.unwrap(fn).__code__.co_consts:
+                  if isinstance(constant,str) and '<div class="hero">' in constant:
+                      Environment().parse(constant)
           PY
