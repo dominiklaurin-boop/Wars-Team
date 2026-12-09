@@ -155,6 +155,21 @@ def export():
 
 # Temporary observation archive: survives requests, not process restarts.
 monthly_observed={}
+def db():
+    import psycopg
+    return psycopg.connect(os.environ["DATABASE_URL"],connect_timeout=8)
+def archive_init(conn):
+    conn.execute("CREATE TABLE IF NOT EXISTS war_archive (kind text, end_time text, opponent text, month text NOT NULL, payload jsonb NOT NULL, PRIMARY KEY(kind,end_time,opponent))")
+def archive_save(key,month,w):
+    from psycopg.types.json import Jsonb
+    with db() as conn:
+        archive_init(conn)
+        conn.execute("INSERT INTO war_archive VALUES (%s,%s,%s,%s,%s) ON CONFLICT(kind,end_time,opponent) DO UPDATE SET payload=EXCLUDED.payload,month=EXCLUDED.month WHERE war_archive.payload->>'state' <> 'warEnded'",(*key,month,Jsonb(w)))
+def archive_read(kind,month):
+    with db() as conn:
+        archive_init(conn)
+        return [r[0] for r in conn.execute("SELECT payload FROM war_archive WHERE kind=%s AND month=%s",(kind,month)).fetchall()]
+
 def observe_war(w,kind,season=None):
     if w.get("state") not in ("inWar","warEnded"): return
     a,b=w.get("clan",{}),w.get("opponent",{})
@@ -166,6 +181,9 @@ def observe_war(w,kind,season=None):
     previous=monthly_observed.get(key)
     if previous and previous[1].get("state")=="warEnded": return
     monthly_observed[key]=(month,dict(w,clan=a,opponent=b))
+    if os.environ.get("DATABASE_URL"):
+        try: archive_save(key,month,monthly_observed[key][1])
+        except Exception: app.logger.warning("War archive write failed")
 
 @app.route("/monthly")
 @auth
@@ -191,6 +209,13 @@ def monthly():
                 if err: errors.append(err)
                 else: observe_war(w,"cwl",group.get("season"))
     records=[w for (k,_,_), (m,w) in list(monthly_observed.items()) if k==kind and m==month]
+    durable=False
+    if os.environ.get("DATABASE_URL"):
+        try:
+            records=archive_read(kind,month)
+            durable=True
+        except Exception:
+            errors.append("Base permanente indisponible : historique temporaire.")
     stats={}
     for w in records:
         for m in w["clan"].get("members",[]):
@@ -210,4 +235,4 @@ def monthly():
     if sort not in ("stars","percent","average","attacks","missed","triples"): sort="stars"
     rows.sort(key=lambda p:(p[sort] if p[sort] is not None else -1,p["stars"],p["damage"]),reverse=True)
     total=sum(p["attacks"] for p in rows)
-    return page("""<div class="hero"><div class="eyebrow">WARS TEAM ULTIMATE</div><h2>Performances mensuelles</h2><p>Guerres classiques et ligues de guerre</p></div><section><form method="get" class="filters"><label>Mode<select name="kind"><option value="cwl" {% if kind=="cwl" %}selected{% endif %}>Ligue CWL</option><option value="war" {% if kind=="war" %}selected{% endif %}>Guerres classiques</option></select></label><label>Mois<input type="month" name="month" value="{{month}}" required></label><label>Classement<select name="sort">{% for k,l in [("stars","Étoiles"),("percent","Destruction moyenne"),("average","Étoiles par attaque"),("attacks","Attaques"),("triples","Attaques 3 étoiles"),("missed","Attaques manquées")] %}<option value="{{k}}" {% if sort==k %}selected{% endif %}>{{l}}</option>{% endfor %}</select></label><button>Afficher</button></form><p class="warn">Historique partiel : uniquement les guerres observées depuis le dernier redémarrage. Les anciennes attaques ne sont pas récupérables via le journal classique. Les guerres en cours sont provisoires.</p>{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}<p>{{records|length}} guerre(s) observée(s), dont {{finished}} terminée(s).</p></section><div class="cards"><div class="stat">Étoiles<h2>{{stars}}</h2></div><div class="stat">Attaques<h2>{{total}}</h2></div><div class="stat">Destruction moyenne<h2>{{"%.1f"|format(damage/total) if total else "—"}}{% if total %} %{% endif %}</h2></div></div><section><h2>Classement individuel</h2>{% if rows %}<table><tr><th>Rang</th><th>Joueur</th><th>Attaques</th><th>Étoiles</th><th>Destruction moy.</th><th>Étoiles / attaque</th><th>3 étoiles</th><th>Manquées (guerres terminées)</th></tr>{% for p in rows %}<tr><td>{{loop.index}}</td><td>{{p.name}}</td><td>{{p.attacks}}</td><td>{{p.stars}} ★</td><td>{{"%.1f"|format(p.percent) if p.percent is not none else "—"}}{% if p.percent is not none %} %{% endif %}</td><td>{{"%.2f"|format(p.average) if p.average is not none else "—"}}</td><td>{{p.triples}}</td><td>{{p.missed}}</td></tr>{% endfor %}</table><h2>Destruction moyenne</h2>{% for p in rows if p.percent is not none %}<p>{{p.name}} · {{"%.1f"|format(p.percent)}} %</p><div class="bar" style="width:{{p.percent}}%" title="{{p.percent}} %"></div>{% endfor %}{% else %}<p>Aucune guerre observée pour cette période.</p>{% endif %}</section><small>Étoiles cumulées sur toutes les attaques individuelles, pas le score officiel du clan. Guerres classiques regroupées par mois de fin UTC, CWL par saison.</small>""",kind=kind,month=month,sort=sort,errors=errors,records=records,finished=sum(w.get("state")=="warEnded" for w in records),rows=rows,total=total,stars=sum(p["stars"] for p in rows),damage=sum(p["damage"] for p in rows))
+    return page("""<div class="hero"><div class="eyebrow">WARS TEAM ULTIMATE</div><h2>Performances mensuelles</h2><p>Guerres classiques et ligues de guerre</p></div><section><form method="get" class="filters"><label>Mode<select name="kind"><option value="cwl" {% if kind=="cwl" %}selected{% endif %}>Ligue CWL</option><option value="war" {% if kind=="war" %}selected{% endif %}>Guerres classiques</option></select></label><label>Mois<input type="month" name="month" value="{{month}}" required></label><label>Classement<select name="sort">{% for k,l in [("stars","Étoiles"),("percent","Destruction moyenne"),("average","Étoiles par attaque"),("attacks","Attaques"),("triples","Attaques 3 étoiles"),("missed","Attaques manquées")] %}<option value="{{k}}" {% if sort==k %}selected{% endif %}>{{l}}</option>{% endfor %}</select></label><button>Afficher</button></form><p class="warn">{% if durable %}Historique permanent connecté : guerres observées et enregistrées.{% else %}Historique temporaire : uniquement les guerres observées depuis le dernier redémarrage.{% endif %} Les anciennes attaques ne sont pas récupérables via le journal classique. Les guerres en cours sont provisoires.</p>{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}<p>{{records|length}} guerre(s) observée(s), dont {{finished}} terminée(s).</p></section><div class="cards"><div class="stat">Étoiles<h2>{{stars}}</h2></div><div class="stat">Attaques<h2>{{total}}</h2></div><div class="stat">Destruction moyenne<h2>{{"%.1f"|format(damage/total) if total else "—"}}{% if total %} %{% endif %}</h2></div></div><section><h2>Classement individuel</h2>{% if rows %}<table><tr><th>Rang</th><th>Joueur</th><th>Attaques</th><th>Étoiles</th><th>Destruction moy.</th><th>Étoiles / attaque</th><th>3 étoiles</th><th>Manquées (guerres terminées)</th></tr>{% for p in rows %}<tr><td>{{loop.index}}</td><td>{{p.name}}</td><td>{{p.attacks}}</td><td>{{p.stars}} ★</td><td>{{"%.1f"|format(p.percent) if p.percent is not none else "—"}}{% if p.percent is not none %} %{% endif %}</td><td>{{"%.2f"|format(p.average) if p.average is not none else "—"}}</td><td>{{p.triples}}</td><td>{{p.missed}}</td></tr>{% endfor %}</table><h2>Destruction moyenne</h2>{% for p in rows if p.percent is not none %}<p>{{p.name}} · {{"%.1f"|format(p.percent)}} %</p><div class="bar" style="width:{{p.percent}}%" title="{{p.percent}} %"></div>{% endfor %}{% else %}<p>Aucune guerre observée pour cette période.</p>{% endif %}</section><small>Étoiles cumulées sur toutes les attaques individuelles, pas le score officiel du clan. Guerres classiques regroupées par mois de fin UTC, CWL par saison.</small>""",durable=durable,kind=kind,month=month,sort=sort,errors=errors,records=records,finished=sum(w.get("state")=="warEnded" for w in records),rows=rows,total=total,stars=sum(p["stars"] for p in rows),damage=sum(p["damage"] for p in rows))
