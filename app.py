@@ -3,6 +3,8 @@ from functools import wraps
 from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
 import requests
+import threading
+from datetime import datetime, timezone
 from flask import Flask, request, session, redirect, render_template_string, abort, Response
 import csv, io
 from collections import Counter
@@ -12,14 +14,30 @@ app.config.update(SESSION_COOKIE_SECURE=True,SESSION_COOKIE_HTTPONLY=True,SESSIO
 TAG="#2GJCVQP2P"
 BASE="https://api.clashofclans.com/v1"
 cache={}
-def api(path):
+_http=threading.local()
+_refresh_lock=threading.Lock()
+_refreshing=set()
+_refresh_pool=ThreadPoolExecutor(max_workers=8)
+def _refresh_cached(path):
+    try: api(path, force=True)
+    finally:
+        with _refresh_lock: _refreshing.discard(path)
+def api(path, force=False):
     token=os.environ.get("COC_TOKEN","").strip()
     if not token: return {}, "Clé Supercell non configurée."
     if not token.isascii() or any(ch.isspace() for ch in token): return {}, "Format de clé API invalide."
     old=cache.get(path)
-    if old and time.monotonic()-old[0]<900: return old[1],None
+    if old and not force:
+        if time.monotonic()-old[0]<900: return old[1],None
+        if path.startswith("/players/") or path==clanpath():
+            with _refresh_lock:
+                if path not in _refreshing:
+                    _refreshing.add(path)
+                    _refresh_pool.submit(_refresh_cached,path)
+            return old[1],None
     try:
-        r=requests.get(BASE+path,headers={"Authorization":"Bearer "+token},timeout=12)
+        if not hasattr(_http,"session"): _http.session=requests.Session()
+        r=_http.session.get(BASE+path,headers={"Authorization":"Bearer "+token},timeout=(3,5))
         if r.status_code!=200:
             try: reason=r.json().get("reason","")
             except (ValueError, AttributeError): reason=""
@@ -77,7 +95,12 @@ def logout(): session.clear();return redirect("/login")
 @auth
 def refresh():
     if not hmac.compare_digest(request.form.get("csrf",""),session.get("csrf","!")): abort(403)
-    cache.clear();return redirect("/")
+    with _refresh_lock:
+        for path in list(cache):
+            if path not in _refreshing:
+                _refreshing.add(path)
+                _refresh_pool.submit(_refresh_cached,path)
+    return redirect("/")
 @app.route("/donations")
 @auth
 def donations():
@@ -359,16 +382,6 @@ def index():
     clan,e=api(clanpath())
     members=clan.get("memberList",[])
     errors=[e] if e else []
-    comments={}
-    previous={}
-    try:
-        with db() as conn:
-            comments_init(conn)
-            comments=dict(conn.execute("SELECT tag,comment FROM player_comments").fetchall())
-            progression_init(conn)
-            previous=dict(conn.execute("SELECT DISTINCT ON (tag) tag,levels FROM player_daily WHERE day < (now() AT TIME ZONE 'UTC')::date ORDER BY tag,day DESC").fetchall())
-    except Exception:
-        errors.append("Commentaires ou historique indisponibles.")
     def fetch(m):
         return api("/players/"+quote(m["tag"],safe=""))
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -381,14 +394,12 @@ def index():
         values=[levels.get(n,0) for n in HERO_NAMES] if not err else [None]*6
         limits=HERO_LIMITS.get(th)
         total=sum(values) if not err else None
-        old=previous.get(m["tag"])
-        before=sum(old.get("heroes|home|"+n,0) for n in HERO_NAMES) if old is not None else None
         missing=sum(max(0,b-a) for a,b in zip(values,limits)) if limits and total is not None else None
         percent=100*(sum(limits)-missing)/sum(limits) if missing is not None else None
         league=p.get("leagueTier") or p.get("league") or m.get("leagueTier") or m.get("league") or {}
-        rows.append(dict(m=m,values=values,limits=limits,total=total,before=before,gain=total-before if total is not None and before is not None else None,missing=missing,percent=percent,league=league.get("name","—"),comment=comments.get(m["tag"],"")))
+        rows.append(dict(m=m,values=values,limits=limits,total=total,missing=missing,percent=percent,league=league.get("name","—")))
     rows.sort(key=lambda r:-(r["total"] if r["total"] is not None else -1))
-    return page("""<style>.hero-scroll{max-height:72vh;overflow:auto;padding:0}.hero-table th{position:sticky;top:0;z-index:2;background:#25232a;cursor:pointer;white-space:nowrap}.hero-table td{white-space:nowrap}.hero-table .maxhero{background:#205c35;color:#a4ffbd;font-weight:bold}.hero-table input{min-width:150px;margin:0;padding:6px}.hero-table button{padding:6px}.hero-table th button{background:none;border:0;color:#efc777}.hero-table .hero-symbol{display:block;font-size:24px}</style><div class="hero"><div class="eyebrow">CENTRE DE COMMANDEMENT</div><h2>{{clan.get("name","Wars Team")}}</h2><p>Puissance des héros · {{rows|length}} membres</p>{% if clan.get("badgeUrls",{}).get("medium") %}<img class="clan-crest" src="{{clan.badgeUrls.medium}}" alt="Blason officiel du clan">{% endif %}</div>{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}<section><form method="post" action="/refresh"><input type="hidden" name="csrf" value="{{session.csrf}}"><button>Actualiser</button></form><input id="heroSearch" placeholder="Rechercher un joueur"><p>Vert : niveau maximum selon le HDV. <a href="/progression">Enregistrer un relevé</a> · <a href="/donations">Voir les dons</a></p></section><section class="hero-scroll"><table class="hero-table" id="heroTable"><thead><tr>{% for label in ["Joueur","Rang","Ligue","HDV"]+labels+["Total","Max total","Manque","MAX %"] %}<th><button type="button" data-col="{{loop.index0}}">{% if 4<=loop.index0<10 %}<span class="hero-symbol">{{symbols[loop.index0-4]}}</span>{% endif %}{{label}} ↕</button></th>{% endfor %}</tr></thead><tbody>{% for r in rows %}<tr><td><a href="{{url_for('player',tag=r.m.tag.lstrip('#'))}}">{{r.m.name}}</a></td><td>{{{"leader":"Chef","coLeader":"Chef adjoint","admin":"Aîné","member":"Membre"}.get(r.m.role,r.m.role)}}</td><td>{{r.league}}</td><td>{{r.m.townHallLevel}}</td>{% for v in r['values'] %}<td class="{{'maxhero' if r.limits and v is not none and v>=r.limits[loop.index0] else ''}}">{{v if v is not none else '—'}}</td>{% endfor %}{% for v in [r.total,r.limits|sum if r.limits else none,r.missing,r.percent] %}<td>{{('%.1f'|format(v)~' %') if loop.last and v is not none else (v if v is not none else '—')}}</td>{% endfor %}</tr>{% endfor %}</tbody></table></section><small>Barème HDV 15 à 19 fourni par ton tableau. Autres HDV : maximum non renseigné. </small><script>(()=>{const t=document.getElementById('heroTable'),b=t.tBodies[0],rows=Array.from(b.rows);let col=10,dir=-1;function update(){let q=document.getElementById('heroSearch').value.toLowerCase();const val=(r)=>r.cells[col].dataset.sort??r.cells[col].textContent.trim();rows.sort((a,z)=>{let x=val(a),y=val(z);if(x==='—')return y==='—'?0:1;if(y==='—')return -1;return dir*(x.localeCompare(y,'fr',{numeric:true,sensitivity:'base'}))});for(const r of rows){r.hidden=!r.cells[0].textContent.toLowerCase().includes(q);b.appendChild(r)}}t.querySelectorAll('[data-col]').forEach(el=>el.onclick=()=>{let n=Number(el.dataset.col);dir=n===col?-dir:1;col=n;update()});document.getElementById('heroSearch').oninput=update})()</script>""",clan=clan,rows=rows,errors=errors,labels=HERO_LABELS,symbols=["♛","🏹","翼","✦","🛡","🐉"])
+    return page("""<style>.hero-scroll{max-height:none!important;overflow:visible!important;padding:0}.hero-table{width:100%}.hero-table th button{white-space:normal}.hero-table td{white-space:normal!important}@media(max-width:1100px){.hero-scroll{overflow-x:auto!important}.hero-table{min-width:850px}}.hero-table th{position:sticky;top:0;z-index:2;background:#25232a;cursor:pointer;white-space:nowrap}.hero-table td{white-space:nowrap}.hero-table .maxhero{background:#205c35;color:#a4ffbd;font-weight:bold}.hero-table input{min-width:150px;margin:0;padding:6px}.hero-table button{padding:6px}.hero-table th button{background:none;border:0;color:#efc777}.hero-table .hero-symbol{display:block;font-size:24px}</style><div class="hero"><div class="eyebrow">CENTRE DE COMMANDEMENT</div><h2>{{clan.get("name","Wars Team")}}</h2><p>Puissance des héros · {{rows|length}} membres</p>{% if clan.get("badgeUrls",{}).get("medium") %}<img class="clan-crest" src="{{clan.badgeUrls.medium}}" alt="Blason officiel du clan">{% endif %}</div>{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}<section><form method="post" action="/refresh"><input type="hidden" name="csrf" value="{{session.csrf}}"><button>Actualiser</button></form><input id="heroSearch" placeholder="Rechercher un joueur"><p>Vert : niveau maximum selon le HDV. <a href="/progression">Enregistrer un relevé</a> · <a href="/donations">Voir les dons</a></p></section><section class="hero-scroll"><table class="hero-table" id="heroTable"><thead><tr>{% for label in ["Joueur","Rang","Ligue","HDV"]+labels+["Total","Max total","Manque","MAX %"] %}<th><button type="button" data-col="{{loop.index0}}">{% if 4<=loop.index0<10 %}<span class="hero-symbol">{{symbols[loop.index0-4]}}</span>{% endif %}{{label}} ↕</button></th>{% endfor %}</tr></thead><tbody>{% for r in rows %}<tr><td><a href="{{url_for('player',tag=r.m.tag.lstrip('#'))}}">{{r.m.name}}</a></td><td>{{{"leader":"Chef","coLeader":"Chef adjoint","admin":"Aîné","member":"Membre"}.get(r.m.role,r.m.role)}}</td><td>{{r.league}}</td><td>{{r.m.townHallLevel}}</td>{% for v in r['values'] %}<td class="{{'maxhero' if r.limits and v is not none and v>=r.limits[loop.index0] else ''}}">{{v if v is not none else '—'}}</td>{% endfor %}{% for v in [r.total,r.limits|sum if r.limits else none,r.missing,r.percent] %}<td>{{('%.1f'|format(v)~' %') if loop.last and v is not none else (v if v is not none else '—')}}</td>{% endfor %}</tr>{% endfor %}</tbody></table></section><small>Barème HDV 15 à 19 fourni par ton tableau. Autres HDV : maximum non renseigné. </small><script>(()=>{const t=document.getElementById('heroTable'),b=t.tBodies[0],rows=Array.from(b.rows);let col=10,dir=-1;function update(){let q=document.getElementById('heroSearch').value.toLowerCase();const val=(r)=>r.cells[col].dataset.sort??r.cells[col].textContent.trim();rows.sort((a,z)=>{let x=val(a),y=val(z);if(x==='—')return y==='—'?0:1;if(y==='—')return -1;return dir*(x.localeCompare(y,'fr',{numeric:true,sensitivity:'base'}))});const fragment=document.createDocumentFragment();for(const r of rows){r.hidden=!r.cells[0].textContent.toLowerCase().includes(q);fragment.appendChild(r)}b.appendChild(fragment)}t.querySelectorAll('[data-col]').forEach(el=>el.onclick=()=>{let n=Number(el.dataset.col);dir=n===col?-dir:1;col=n;update()});document.getElementById('heroSearch').oninput=()=>{const q=document.getElementById('heroSearch').value.toLowerCase();for(const r of rows)r.hidden=!r.cells[0].textContent.toLowerCase().includes(q)}})()</script>""",clan=clan,rows=rows,errors=errors,labels=HERO_LABELS,symbols=["♛","🏹","翼","✦","🛡","🐉"])
 
 @app.route("/comments")
 @auth
