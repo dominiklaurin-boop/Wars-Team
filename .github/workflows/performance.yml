@@ -117,4 +117,14 @@ jobs:
               for constant in inspect.unwrap(fn).__code__.co_consts:
                   if isinstance(constant,str) and '<div class="hero">' in constant:
                       Environment().parse(constant)
+          assert app.planner_key({'state':'notInWar'}) is None
+          w={'state':'preparation','endTime':'20261210T000000.000Z','clan':{'tag':app.TAG,'members':[{'tag':'#A','attacks':[{'order':2,'stars':2},{'order':1,'stars':3}]}]},'opponent':{'tag':'#B'}}
+          assert app.planner_key(w)=='20261210T000000.000Z|#B'
+          assert app.planner_actual(w)[('#A',1)]['stars']==3
+          assert client.get('/leadership-hq').status_code==302
+          assert client.get('/war-planner').status_code==302
+          for fn in (app.leadership_hq,app.war_planner):
+              for constant in inspect.unwrap(fn).__code__.co_consts:
+                  if isinstance(constant,str) and '<div class="hero">' in constant:
+                      Environment().parse(constant)
           PY
