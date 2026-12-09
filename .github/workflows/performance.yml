@@ -139,4 +139,9 @@ jobs:
           for constant in inspect.unwrap(app.cwl_master).__code__.co_consts:
               if isinstance(constant,str) and '<div class="hero">' in constant:
                   Environment().parse(constant)
+          match=dict(state='warEnded',endTime='20261201',clan=dict(tag=app.TAG,members=[dict(tag='#A',name='A',attacks=[dict(stars=3)]),dict(tag='#B',name='B')]),opponent=dict(tag='#C'))
+          records=app.cwl_individual_records([('2026-12',match),('2026-12',match)])
+          assert records['#A']['stars']==3 and records['#A']['triples']==1
+          assert records['#B']['missed']==1 and records['#B']['used']==0
+          assert app.cwl_individual_records([])=={}
           PY
