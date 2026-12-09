@@ -51,7 +51,10 @@ def api(path, force=False):
             return {}, "API Supercell : HTTP "+str(r.status_code)+(" — accès refusé" if r.status_code==403 else "")
         data=r.json()
         if not isinstance(data,dict): return {}, "Réponse Supercell inattendue."
-        cache[path]=(time.monotonic(),data); return data,None
+        cache[path]=(time.monotonic(),data)
+        if path==clanpath() and data.get("tag")==TAG and isinstance(data.get("memberList"),list):
+            archive_donations(data,datetime.now(timezone.utc))
+        return data,None
     except (requests.RequestException, ValueError): return {}, "API temporairement inaccessible."
 def clanpath(s=""): return "/clans/"+quote(TAG,safe="")+s
 def auth(f):
@@ -1053,15 +1056,29 @@ def strategic_assistant():
     report=dict(health=health,members=member_count,participation=participation,quality=quality,coverage=coverage,recent=recent_count,proposed=proposed,confirmed=confirmed_slots,missed=missed_total,overlap=missed_overlap,war_members=len(wars),strengths=strengths,weaknesses=weaknesses,actions=actions)
     return page("""<div class="hero"><div class="eyebrow">V18.3 · STRATEGIC ASSISTANT</div><h2>Assistant stratégique des chefs</h2><p>Recommandations consultatives · archives des 30 derniers jours</p></div>{% for e in errors %}<p class="warn">{{e}}</p>{% endfor %}<style>.sa-report{border:1px solid #cba45466;border-radius:12px;padding:16px;background:#1c1d25}.sa-action{border-left:3px solid #cba454;padding:10px;margin:8px 0;background:#252831}.sa-action[data-priority="1"]{border-color:#e07878}.sa-action[data-priority="2"]{border-color:#e4b66a}.sa-action[data-priority="3"]{border-color:#80c994}.sa-report a{color:#e8c17a}</style><section class="sa-report" id="sa-coverage"><h2>Rapport stratégique global</h2><p>État observé : <b>{{report.health}}</b> · {{report.members}} membres actuels · {{report.war_members}} membres avec guerres archivées.</p><div class="cards">{% for label,value in [("Participation",report.participation),("Étoiles / attaque",report.quality),("Couverture des relevés",report.coverage)] %}<div class="stat">{{label}}<h2>{{"%.1f"|format(value) if value is not none else "—"}}{% if value is not none and label!="Étoiles / attaque" %} %{% endif %}</h2></div>{% endfor %}<div class="stat">CWL · places proposées<h2>{{report.proposed}} / {{size}}</h2></div><div class="stat">CWL · places confirmées<h2>{{report.confirmed}} / {{size}}</h2></div><div class="stat">Attaques manquées<h2>{{report.missed if report.missed is not none else "—"}}</h2></div></div><p>{{report.recent}} membres avec relevé récent. Absences chevauchant des guerres : {{report.overlap if report.overlap is not none else "—"}} attaques manquées concernées.</p><p>État indicatif : données insuffisantes si source en erreur, participation inconnue ou couverture des relevés sous 80 %. Sinon à renforcer sous 85 % de participation, à surveiller sous 95 % ou si la CWL manque de disponibilités confirmées, favorable dans les autres cas. Ce n'est pas une note globale de la valeur des joueurs.</p><h3>Forces observées</h3>{% for item in report.strengths %}<p>✓ {{item}}</p>{% else %}<p>Aucune force répondant aux seuils dans les données disponibles.</p>{% endfor %}<h3>Points à renforcer</h3>{% for item in report.weaknesses %}<p>• {{item}}</p>{% else %}<p>Aucun point identifié selon les critères disponibles ; cela ne garantit pas l'absence de problème.</p>{% endfor %}<h3>Plan d'action recommandé</h3>{% for item in report.actions %}<article class="sa-action" data-priority="{{item.priority}}"><small>{{ {1:"Prioritaire",2:"À examiner",3:"Valorisation"}[item.priority] }}</small><h4><a href="#{{item.target}}">{{item.title}}</a></h4><p>{{item.detail}}</p></article>{% else %}<p>Aucune action déclenchée par les règles actuelles.</p>{% endfor %}<small>Rapport recalculé à la consultation, sur les archives disponibles des 30 derniers jours. Les recommandations ne modifient aucune donnée.</small></section><div id="sa-members" class="cards">{% for key,label in labels %}<div class="stat">{{label}}<h2>{{categories[key]|map(attribute="tag")|unique|list|length}}</h2></div>{% endfor %}</div>{% for key,label in labels %}<section><h2>{{label}}</h2>{% for p in categories[key] %}<article style="border-left:3px solid #cba454;padding:10px;margin:8px 0;background:#252831;border-radius:6px"><a href="/player/{{p.tag}}"><b>{{p.name}}</b></a><p>{{p.reason}}</p></article>{% else %}<p>Aucun signal répondant aux critères dans les données disponibles.</p>{% endfor %}</section>{% endfor %}<section id="sa-cwl"><h2>Équipe CWL recommandée</h2><form method="get"><label>Début prévu <input type="date" name="start" value="{{start}}" required></label><label>Format <select name="size"><option value="15" {% if size==15 %}selected{% endif %}>15</option><option value="30" {% if size==30 %}selected{% endif %}>30</option></select></label><button>Calculer</button></form><p>Du {{start}} au {{end}} · {{eligible|length}} candidats évaluables · {{size}} places.</p><p>Score : 60 % participation, 40 % étoiles par attaque, minimum 3 guerres terminées sur 30 jours. Disponibilité confirmée prioritaire ; absence chevauchant la période exclue. Disponibilité non déclarée à confirmer. Aucun enregistrement automatique.</p><div style="overflow-x:auto"><table><thead><tr><th>Joueur</th><th>HDV</th><th>Score /100</th><th>Disponibilité</th><th>Suggestion</th></tr></thead><tbody>{% for p in candidates %}<tr><td><a href="/player/{{p.tag}}">{{p.name}}</a></td><td>{{p.hdv}}</td><td>{{"%.1f"|format(p.score) if p.score is not none else "—"}}</td><td>{{p.status}}</td><td>{{p.selection}}</td></tr>{% else %}<tr><td colspan="5">Aucun membre disponible dans les données.</td></tr>{% endfor %}</tbody></table></div></section><section id="sa-heroes"><h2>Priorités des héros</h2><p>Écarts aux plafonds HDV configurés, relevés de moins de trois jours. Les niveaux inconnus ne sont pas estimés.</p><div style="overflow-x:auto"><table><thead><tr><th>Joueur</th><th>Héros</th><th>Niveau</th><th>Manquants</th><th>Relevé</th></tr></thead><tbody>{% for p in priorities %}<tr><td><a href="/player/{{p.tag}}">{{p.name}}</a></td><td>{{p.hero}}</td><td>{{p.level}} / {{p.limit}}</td><td>{{p.gap}}</td><td>{{p.day}}</td></tr>{% else %}<tr><td colspan="5">Aucune priorité calculable.</td></tr>{% endfor %}</tbody></table></div></section><section id="sa-missed"><h2>Attaques manquées · 30 jours</h2><p>Une absence déclarée chevauchant une guerre est un élément de contexte, pas une justification automatique. Les attaques manquées restent comptabilisées.</p><div style="overflow-x:auto"><table><thead><tr><th>Joueur</th><th>Mode</th><th>Fin UTC</th><th>Adversaire</th><th>Manquées</th><th>Disponibilité déclarée</th></tr></thead><tbody>{% for p in missed_rows %}<tr><td><a href="/player/{{p.tag}}">{{p.name}}</a></td><td>{{"CWL" if p.kind=="cwl" else "GDC"}}</td><td>{{p.day}}</td><td>{{p.opponent}}</td><td>{{p.count}}</td><td>{{p.status}}</td></tr>{% else %}<tr><td colspan="6">Aucune attaque manquée dans les données disponibles.</td></tr>{% endfor %}</tbody></table></div></section><section><h2>Règles de décision</h2><p>Promotion : membre ou aîné, 5 guerres terminées minimum, aucune attaque manquée, moyenne de 2,5 étoiles minimum, sans surveillance déclarée. Surveillance : signalement existant ou 2 attaques manquées. Progression remarquable : 20 niveaux observés minimum sur 30 jours. Progression stagnante : relevés récents couvrant au moins 12 jours dans la fenêtre de 14 jours, sans gain observé.</p><p>Les archives peuvent être incomplètes. Une stagnation ne signifie pas que le joueur est inactif. Les chefs restent seuls décisionnaires.</p></section>""",report=report,categories=categories,errors=errors,candidates=candidates,eligible=eligible,priorities=priorities,missed_rows=missed_rows,start=start,end=end,size=size,labels=[("promotion","Candidats à une promotion"),("watch","Joueurs à surveiller"),("inactive","Progression stagnante"),("progress","Progressions remarquables")])
 
+def donation_archive_init(conn):
+    conn.execute("CREATE TABLE IF NOT EXISTS donation_observations (observed_at timestamptz NOT NULL, tag text NOT NULL, name text NOT NULL, donated integer NOT NULL, received integer NOT NULL, PRIMARY KEY(observed_at,tag))")
+
+def archive_donations(data, observed_at):
+    try:
+        rows=[(observed_at,m["tag"],m.get("name",m["tag"]),m["donations"],m["donationsReceived"]) for m in data.get("memberList",[]) if m.get("tag") and isinstance(m.get("donations"),int) and isinstance(m.get("donationsReceived"),int)]
+        if not rows: return
+        with db() as conn:
+            donation_archive_init(conn)
+            with conn.cursor() as cur:
+                cur.executemany("INSERT INTO donation_observations VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",rows)
+    except Exception: app.logger.warning("Donation archive unavailable")
+
 @app.route("/championship")
 @auth
 def championship():
-    from datetime import date
+    from datetime import date, timedelta
     month=request.args.get("month",datetime.now(timezone.utc).strftime("%Y-%m"))
     try:
         start=date.fromisoformat(month+"-01")
+        end=date(start.year+(start.month==12),start.month%12+1,1)
         if start.day!=1: abort(400)
-    except ValueError: abort(400)
+    except (ValueError,OverflowError): abort(400)
     errors=[]; players={}
     try:
         with db() as conn:
@@ -1102,12 +1119,60 @@ def championship():
             if eligible:
                 best=max(p[key] for p in eligible)
                 awards.append(dict(label=label,names=[p["name"] for p in eligible if p[key]==best],value=best,key=key))
+    donation_rows={}; progress_rows={}; extra_errors=[]
+    if month==datetime.now(timezone.utc).strftime("%Y-%m"):
+        clan,clan_error=api(clanpath())
+        if clan_error: extra_errors.append("Compteurs de dons actuels indisponibles.")
+    try:
+        with db() as conn:
+            donation_archive_init(conn)
+            donations=conn.execute("SELECT tag,name,observed_at,donated FROM donation_observations WHERE observed_at >= %s AND observed_at < %s ORDER BY tag,observed_at",(datetime.combine(start,datetime.min.time(),tzinfo=timezone.utc),datetime.combine(end,datetime.min.time(),tzinfo=timezone.utc))).fetchall()
+        for tag,name,when,value in donations:
+            item=donation_rows.setdefault(tag,dict(tag=tag,name=name,value=0,previous=None,count=0))
+            if item["previous"] is not None:
+                item["value"]+=max(0,value-item["previous"])
+            item.update(name=name,previous=value,count=item["count"]+1)
+    except Exception: extra_errors.append("Historique des dons indisponible.")
+    try:
+        with db() as conn:
+            conn.execute("SET TRANSACTION READ ONLY")
+            levels=conn.execute("SELECT tag,name,day,levels FROM player_daily WHERE day >= %s AND day < %s ORDER BY tag,day",(start,end)).fetchall()
+        for tag,name,day,values in levels:
+            if not isinstance(values,dict): continue
+            item=progress_rows.setdefault(tag,dict(tag=tag,name=name,value=0,previous=None,count=0))
+            prev=item["previous"]
+            if prev is not None:
+                item["value"]+=sum(max(0,v-prev[k]) for k,v in values.items() if k in prev and isinstance(v,int) and isinstance(prev[k],int))
+            item.update(name=name,previous=values,count=item["count"]+1)
+    except Exception: extra_errors.append("Historique de progression indisponible.")
+    donation_rank=sorted([p for p in donation_rows.values() if p["count"]>=2],key=lambda p:(-p["value"],p["name"].casefold()))
+    progress_rank=sorted([p for p in progress_rows.values() if p["count"]>=2],key=lambda p:(-p["value"],p["name"].casefold()))
+    for label,key,items in [("Meilleur donateur","donations",donation_rank),("Meilleure progression","progress",progress_rank)]:
+        if items and items[0]["value"]>0:
+            best=items[0]["value"]
+            awards.append(dict(label=label,key=key,value=best,names=[p["name"] for p in items if p["value"]==best]))
+    combined=[]
+    if not errors and not extra_errors:
+        dm={p["tag"]:p["value"] for p in donation_rank}
+        pm={p["tag"]:p["value"] for p in progress_rank}
+        qualified=[p for p in rows if p["used"]>=5 and p["tag"] in dm and p["tag"] in pm]
+        max_w=max((p["points"] for p in qualified),default=0)
+        max_d=max(dm.values(),default=0)
+        max_p=max(pm.values(),default=0)
+        if max_w and max_d and max_p:
+            for p in qualified:
+                score=round(50*p["points"]/max_w+25*dm[p["tag"]]/max_d+25*pm[p["tag"]]/max_p,2)
+                combined.append(dict(name=p["name"],tag=p["tag"],score=score,donations=dm[p["tag"]],gains=pm[p["tag"]]))
+            combined.sort(key=lambda p:(-p["score"],p["name"].casefold()))
+            if combined:
+                best=combined[0]["score"]
+                awards.append(dict(label="Joueur du mois",key="overall",value=best,names=[p["name"] for p in combined if p["score"]==best]))
     rank=0; previous=None
     for i,p in enumerate(rows,1):
         if p["points"]!=previous: rank=i
         p["rank"]=rank
         previous=p["points"]
-    return page("""<div class="hero"><div class="eyebrow">V19.1 · CLAN CHAMPIONSHIP</div><h2>Championnat mensuel Wars Team</h2><p>GDC et CWL · points et distinctions virtuelles</p></div><section><form method="get"><label>Mois <input type="month" name="month" value="{{month}}" required></label><button>Afficher</button></form><p>Classement {{'provisoire' if current else 'recalculé'}} depuis les guerres terminées archivées. Les anciens membres ayant participé sont inclus.</p>{% for e in errors %}<p class="warn">{{e}}</p>{% endfor %}</section><div class="cards">{% for a in awards %}<div class="stat"><small>★ {{a.label}}</small><h2>{{a.names|join(" · ")}}</h2><p>{{"%.2f"|format(a.value) if a.key=="average" else ("%.1f %%"|format(a.value) if a.key=="reliability" else a.value)}}</p></div>{% else %}<p>Aucune distinction calculable avec les données disponibles.</p>{% endfor %}</div><section><h2>Classement par points</h2><div style="overflow-x:auto"><table><thead><tr><th>Rang</th><th>Joueur</th><th>Points</th><th>Guerres</th><th>Attaques</th><th>Étoiles</th><th>Triples</th><th>Manquées</th><th>Fiabilité</th></tr></thead><tbody>{% for p in rows %}<tr><td>{{p.rank}}</td><td>{{p.name}}</td><td><b>{{p.points}}</b></td><td>{{p.wars}}</td><td>{{p.used}} / {{p.expected}}</td><td>{{p.stars}}</td><td>{{p.triples}}</td><td>{{p.missed}}</td><td>{{"%.1f %%"|format(p.reliability) if p.reliability is not none else "—"}}</td></tr>{% else %}<tr><td colspan="9">Aucune guerre terminée archivée pour ce mois.</td></tr>{% endfor %}</tbody></table></div></section><section><h2>Barème du championnat</h2><p>3 points par étoile, 2 points supplémentaires par triple, 1 point par guerre sans attaque manquée, moins 3 points par attaque manquée. Total minimum : zéro. Les égalités partagent le même rang.</p><p>Meilleur attaquant : moyenne d'étoiles sur au moins 5 attaques. Fiabilité : proportion de guerres complètes sur au moins 5 guerres. Maître des triples : nombre de triples. Les ex aequo partagent les distinctions. Les archives peuvent être incomplètes.</p></section>""",month=month,current=month==datetime.now(timezone.utc).strftime("%Y-%m"),rows=rows,awards=awards,errors=errors)
+    return page("""<div class="hero"><div class="eyebrow">V19.2 · CLAN CHAMPIONSHIP</div><h2>Championnat mensuel Wars Team</h2><p>GDC et CWL · points et distinctions virtuelles</p></div><section><form method="get"><label>Mois <input type="month" name="month" value="{{month}}" required></label><button>Afficher</button></form><p>Classement {{'provisoire' if current else 'recalculé'}} depuis les guerres terminées archivées. Les anciens membres ayant participé sont inclus.</p>{% for e in errors %}<p class="warn">{{e}}</p>{% endfor %}</section><div class="cards">{% for a in awards %}<div class="stat"><small>★ {{a.label}}</small><h2>{{a.names|join(" · ")}}</h2><p>{{"%.2f"|format(a.value) if a.key=="average" else ("%.1f %%"|format(a.value) if a.key=="reliability" else a.value)}}</p></div>{% else %}<p>Aucune distinction calculable avec les données disponibles.</p>{% endfor %}</div><section><h2>Classement par points</h2><div style="overflow-x:auto"><table><thead><tr><th>Rang</th><th>Joueur</th><th>Points</th><th>Guerres</th><th>Attaques</th><th>Étoiles</th><th>Triples</th><th>Manquées</th><th>Fiabilité</th></tr></thead><tbody>{% for p in rows %}<tr><td>{{p.rank}}</td><td>{{p.name}}</td><td><b>{{p.points}}</b></td><td>{{p.wars}}</td><td>{{p.used}} / {{p.expected}}</td><td>{{p.stars}}</td><td>{{p.triples}}</td><td>{{p.missed}}</td><td>{{"%.1f %%"|format(p.reliability) if p.reliability is not none else "—"}}</td></tr>{% else %}<tr><td colspan="9">Aucune guerre terminée archivée pour ce mois.</td></tr>{% endfor %}</tbody></table></div></section><section><h2>Dons et progression observés</h2>{% for e in extra_errors %}<p class="warn">{{e}}</p>{% endfor %}{% for label,items in [("Dons observés",donation_rank),("Niveaux gagnés",progress_rank)] %}<h3>{{label}}</h3><table><thead><tr><th>Joueur</th><th>Points observés</th><th>Relevés</th></tr></thead><tbody>{% for p in items %}<tr><td>{{p.name}}</td><td>{{p.value}}</td><td>{{p.count}}</td></tr>{% else %}<tr><td colspan="3">Au moins deux relevés nécessaires.</td></tr>{% endfor %}</tbody></table>{% endfor %}<p>Dons : somme des hausses entre relevés du mois, hors premier compteur et baisses. Les remises à zéro et périodes non observées peuvent sous-estimer les dons. Progression : écarts positifs des niveaux déjà connus entre relevés du mois.</p><h3>Joueur du mois · classement combiné</h3><table><thead><tr><th>Joueur</th><th>Score /100</th><th>Dons observés</th><th>Niveaux gagnés</th></tr></thead><tbody>{% for p in combined %}<tr><td>{{p.name}}</td><td>{{p.score}}</td><td>{{p.donations}}</td><td>{{p.gains}}</td></tr>{% else %}<tr><td colspan="4">Données insuffisantes pour le classement combiné.</td></tr>{% endfor %}</tbody></table><p>50 % points de guerre, 25 % dons, 25 % progression, normalisés par les meilleurs résultats observés de chaque catégorie. Minimum cinq attaques et deux relevés dans chaque historique. Classement provisoire.</p></section><section><h2>Barème du championnat</h2><p>3 points par étoile, 2 points supplémentaires par triple, 1 point par guerre sans attaque manquée, moins 3 points par attaque manquée. Total minimum : zéro. Les égalités partagent le même rang.</p><p>Meilleur attaquant : moyenne d'étoiles sur au moins 5 attaques. Fiabilité : proportion de guerres complètes sur au moins 5 guerres. Maître des triples : nombre de triples. Les ex aequo partagent les distinctions. Les archives peuvent être incomplètes.</p></section>""",month=month,current=month==datetime.now(timezone.utc).strftime("%Y-%m"),rows=rows,awards=awards,errors=errors,extra_errors=extra_errors,donation_rank=donation_rank,progress_rank=progress_rank,combined=combined)
 
 @app.route("/rankings")
 @auth
