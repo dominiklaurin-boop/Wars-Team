@@ -262,6 +262,35 @@ def monthly():
     total=sum(p["attacks"] for p in rows)
     return page("""<div class="hero"><div class="eyebrow">WARS TEAM ULTIMATE</div><h2>Performances mensuelles</h2><p>Guerres classiques et ligues de guerre</p></div><section><form method="get" class="filters"><label>Mode<select name="kind"><option value="cwl" {% if kind=="cwl" %}selected{% endif %}>Ligue CWL</option><option value="war" {% if kind=="war" %}selected{% endif %}>Guerres classiques</option></select></label><label>Mois<input type="month" name="month" value="{{month}}" required></label><label>Classement<select name="sort">{% for k,l in [("stars","Étoiles"),("percent","Destruction moyenne"),("average","Étoiles par attaque"),("attacks","Attaques"),("triples","Attaques 3 étoiles"),("missed","Attaques manquées")] %}<option value="{{k}}" {% if sort==k %}selected{% endif %}>{{l}}</option>{% endfor %}</select></label><button>Afficher</button></form><p class="warn">{% if durable %}Historique permanent connecté : guerres observées et enregistrées.{% else %}Historique temporaire : uniquement les guerres observées depuis le dernier redémarrage.{% endif %} Les anciennes attaques ne sont pas récupérables via le journal classique. Les guerres en cours sont provisoires.</p>{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}<p>{{records|length}} guerre(s) observée(s), dont {{finished}} terminée(s).</p></section><div class="cards"><div class="stat">Étoiles<h2>{{stars}}</h2></div><div class="stat">Attaques<h2>{{total}}</h2></div><div class="stat">Destruction moyenne<h2>{{"%.1f"|format(damage/total) if total else "—"}}{% if total %} %{% endif %}</h2></div></div><section><h2>Classement individuel</h2>{% if rows %}<table><tr><th>Rang</th><th>Joueur</th><th>Attaques</th><th>Étoiles</th><th>Destruction moy.</th><th>Étoiles / attaque</th><th>3 étoiles</th><th>Manquées (guerres terminées)</th></tr>{% for p in rows %}<tr><td>{{loop.index}}</td><td>{{p.name}}</td><td>{{p.attacks}}</td><td>{{p.stars}} ★</td><td>{{"%.1f"|format(p.percent) if p.percent is not none else "—"}}{% if p.percent is not none %} %{% endif %}</td><td>{{"%.2f"|format(p.average) if p.average is not none else "—"}}</td><td>{{p.triples}}</td><td>{{p.missed}}</td></tr>{% endfor %}</table><h2>Destruction moyenne</h2>{% for p in rows if p.percent is not none %}<p>{{p.name}} · {{"%.1f"|format(p.percent)}} %</p><div class="bar" style="width:{{p.percent}}%" title="{{p.percent}} %"></div>{% endfor %}{% else %}<p>Aucune guerre observée pour cette période.</p>{% endif %}</section><small>Étoiles cumulées sur toutes les attaques individuelles, pas le score officiel du clan. Guerres classiques regroupées par mois de fin UTC, CWL par saison.</small>""",durable=durable,kind=kind,month=month,sort=sort,errors=errors,records=records,finished=sum(w.get("state")=="warEnded" for w in records),rows=rows,total=total,stars=sum(p["stars"] for p in rows),damage=sum(p["damage"] for p in rows))
 
+_progress_lock=threading.Lock()
+_progress_last=0
+_progress_running=False
+_progress_pool=ThreadPoolExecutor(max_workers=1)
+
+def auto_progress_save(profiles):
+    global _progress_last,_progress_running
+    try:
+        from psycopg.types.json import Jsonb
+        today=datetime.now(timezone.utc).date()
+        with db() as conn:
+            progression_init(conn)
+            for p in profiles:
+                conn.execute("INSERT INTO player_daily VALUES (%s,%s,%s,%s) ON CONFLICT(day,tag) DO UPDATE SET name=EXCLUDED.name,levels=EXCLUDED.levels",(today,p["tag"],p.get("name",""),Jsonb(player_levels(p))))
+        with _progress_lock: _progress_last=time.monotonic()
+    except Exception:
+        app.logger.warning("Automatic progression snapshot failed")
+    finally:
+        with _progress_lock: _progress_running=False
+
+def queue_progress(profiles):
+    global _progress_running
+    valid=[p for p,e in profiles if not e and p.get("tag") and player_levels(p)]
+    if not valid: return
+    with _progress_lock:
+        if _progress_running or (_progress_last and time.monotonic()-_progress_last<900): return
+        _progress_running=True
+        _progress_pool.submit(auto_progress_save,valid)
+
 def progression_init(conn):
     conn.execute("CREATE TABLE IF NOT EXISTS player_daily (day date NOT NULL, tag text NOT NULL, name text NOT NULL, levels jsonb NOT NULL, PRIMARY KEY(day,tag))")
 
@@ -281,7 +310,7 @@ def progression():
     from psycopg.types.json import Jsonb
     today=datetime.now(timezone.utc).date()
     period=request.values.get("period","30")
-    if period not in ("7","30","90"): period="30"
+    if period not in ("7","30","90","365"): period="30"
     errors=[]
     rows=[]
     saved=0
@@ -309,7 +338,10 @@ def progression():
         players={}
         for day,tag,name,levels in history:
             players.setdefault(tag,[]).append((day,name,levels))
-        cutoff=today-timedelta(days=int(period))
+        cutoff=today-timedelta(days=int(period)-1)
+        with db() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS progression_goals (tag text PRIMARY KEY, goal integer NOT NULL CHECK(goal>=0))")
+            goals=dict(conn.execute("SELECT tag,goal FROM progression_goals").fetchall())
         for tag,items in players.items():
             changes=[]
             points=0
@@ -322,13 +354,20 @@ def progression():
                         gain=value-previous[key]
                         points+=gain
                         changes.append((day,key.split("|")[-1],previous[key],value,gain))
-            rows.append(dict(tag=tag,name=items[-1][1],points=points,days=len(items),last=items[-1][0],changes=changes))
+            daily={}
+            for day,unit,before,after,gain in changes:
+                daily[day]=daily.get(day,0)+gain
+            last_gain=None
+            for i in range(1,len(items)):
+                if any(k in items[i-1][2] and v>items[i-1][2][k] for k,v in items[i][2].items()): last_gain=items[i][0]
+            stale=len(items)>1 and (today-(last_gain or items[0][0])).days>=14 and (today-items[-1][0]).days<=2
+            rows.append(dict(tag=tag,name=items[-1][1],points=points,days=len(items),last=items[-1][0],changes=changes,daily=sorted(daily.items()),peak=max(daily.values(),default=1),stale=stale,goal=goals.get(tag,0)))
         rows.sort(key=lambda r:(-r["points"],r["name"].casefold()))
     except Exception as exc:
         from werkzeug.exceptions import HTTPException
         if isinstance(exc,HTTPException): raise
         errors.append("Base de progression temporairement indisponible.")
-    return page("""<div class="hero"><div class="eyebrow">WARS TEAM ULTIMATE</div><h2>Progression des joueurs</h2><p>Chaque niveau gagné = 1 point</p></div><section><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="period" value="{{period}}"><button>Enregistrer les niveaux du jour</button></form>{% if saved %}<p>{{saved}} profils enregistrés aujourd’hui.</p>{% endif %}{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}<form method="get"><label>Période <select name="period">{% for n in ["7","30","90"] %}<option value="{{n}}" {% if period==n %}selected{% endif %}>{{n}} jours</option>{% endfor %}</select></label> <button>Afficher</button></form><p>Le premier relevé constitue la référence. Seuls les niveaux déjà observés puis améliorés sont comptés. Un relevé par jour UTC, remplacé par le dernier relevé du jour. Les bâtiments hors HDV ne sont pas fournis par Supercell.</p></section><div class="cards"><div class="stat">Points observés<h2>{{rows|sum(attribute="points")}}</h2></div><div class="stat">Joueurs suivis<h2>{{rows|length}}</h2></div></div><section><h2>Classement de progression</h2>{% for p in rows %}<details><summary>{{loop.index}}. {{p.name}} · {% if p.days<2 %}Référence initiale{% else %}+{{p.points}} points{% endif %} · Dernier relevé {{p.last}}</summary>{% if p.changes %}<table><tr><th>Date</th><th>Unité</th><th>Avant</th><th>Après</th><th>Points</th></tr>{% for day,name,before,after,gain in p.changes %}<tr><td>{{day}}</td><td>{{name}}</td><td>{{before}}</td><td>{{after}}</td><td>+{{gain}}</td></tr>{% endfor %}</table>{% else %}<p>Aucune amélioration observée sur la période.</p>{% endif %}</details>{% else %}<p>Enregistre les niveaux du jour pour commencer.</p>{% endfor %}</section><small>Les relevés sont actuellement déclenchés par le bouton. Les anciens membres restent dans l’historique.</small>""",rows=rows,period=period,errors=errors,saved=saved)
+    return page("""<div class="hero"><div class="eyebrow">WARS TEAM ULTIMATE</div><h2>Progression des joueurs</h2><p>Chaque niveau gagné = 1 point</p></div><section><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="period" value="{{period}}"><button>Enregistrer les niveaux du jour</button></form>{% if saved %}<p>{{saved}} profils enregistrés aujourd’hui.</p>{% endif %}{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}<form method="get"><label>Période <select name="period">{% for n in ["7","30","90","365"] %}<option value="{{n}}" {% if period==n %}selected{% endif %}>{{n}} jours</option>{% endfor %}</select></label> <button>Afficher</button></form><p>Le premier relevé constitue la référence. Seuls les niveaux déjà observés puis améliorés sont comptés. Un relevé par jour UTC, remplacé par le dernier relevé du jour. Les bâtiments hors HDV ne sont pas fournis par Supercell.</p></section><div class="cards"><div class="stat">Points observés<h2>{{rows|sum(attribute="points")}}</h2></div><div class="stat">Joueurs suivis<h2>{{rows|length}}</h2></div></div><section><h2>Classement de progression</h2>{% for p in rows %}<details><summary>{{loop.index}}. {{p.name}} · {% if p.days<2 %}Référence initiale{% else %}+{{p.points}} points{% endif %} · Dernier relevé {{p.last}} {% if p.stale %} · ⚠ Aucun gain observé depuis 14 jours{% endif %}</summary><form method="post" action="/progression-goal"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="tag" value="{{p.tag}}"><label>Objectif de points sur la période<input type="number" name="goal" min="0" max="100000" value="{{p.goal}}" required></label><button>Enregistrer</button></form>{% if p.goal %}<p>Objectif : {{p.points}} / {{p.goal}} points</p><div class="bar" style="width:{{[100,100*p.points/p.goal]|min}}%"></div>{% endif %}{% for day,gain in p.daily %}<p>{{day}} · +{{gain}}</p><div class="bar" style="width:{{100*gain/p.peak}}%"></div>{% endfor %}{% if p.changes %}<table><tr><th>Date</th><th>Unité</th><th>Avant</th><th>Après</th><th>Points</th></tr>{% for day,name,before,after,gain in p.changes %}<tr><td>{{day}}</td><td>{{name}}</td><td>{{before}}</td><td>{{after}}</td><td>+{{gain}}</td></tr>{% endfor %}</table>{% else %}<p>Aucune amélioration observée sur la période.</p>{% endif %}</details>{% else %}<p>Enregistre les niveaux du jour pour commencer.</p>{% endfor %}</section><small>Les relevés automatiques sont déclenchés par la consultation du tableau de bord, au maximum toutes les 15 minutes par processus. Le bouton manuel reste disponible. Les anciens membres restent dans l’historique.</small>""",rows=rows,period=period,errors=errors,saved=saved)
 
 def login_history_init(conn):
     conn.execute("CREATE TABLE IF NOT EXISTS chef_login_history (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, identifier text NOT NULL, display_name text NOT NULL, connected_at timestamptz NOT NULL DEFAULT now())")
@@ -386,6 +425,7 @@ def index():
         return api("/players/"+quote(m["tag"],safe=""))
     with ThreadPoolExecutor(max_workers=8) as pool:
         profiles=list(pool.map(fetch,members))
+    queue_progress(profiles)
     rows=[]
     for m,(p,err) in zip(members,profiles):
         if err: errors.append(err)
@@ -488,3 +528,18 @@ def war_intelligence():
         candidates.append(dict(name=m["name"],tag=m["tag"],hdv=m.get("townHallLevel",0),score=score))
     candidates.sort(key=lambda p:(p["score"] is not None,p["score"] or 0,p["hdv"]),reverse=True)
     return page("""<div class="hero"><div class="eyebrow">V9 · WAR INTELLIGENCE</div><h2>Analyse des guerres</h2><p>Performances et préparation CWL</p></div><section><form method="get" class="filters"><label>Mois<input type="month" name="month" value="{{month}}"></label><label>Mode<select name="kind">{% for k,l in [('all','Toutes'),('war','GDC'),('cwl','CWL')] %}<option value="{{k}}" {% if k==kind %}selected{% endif %}>{{l}}</option>{% endfor %}</select></label><label>Équipe<select name="size"><option value="15">15 joueurs</option><option value="30" {% if size==30 %}selected{% endif %}>30 joueurs</option></select></label><button>Afficher</button></form><p>Guerres terminées archivées uniquement. <a href="/monthly">Collecter les guerres disponibles dans Performances mensuelles</a> (sélectionner CWL pour les ligues).</p>{% for e in errors|unique %}<p class="warn">{{e}}</p>{% endfor %}</section><div class="cards"><div class="stat">Attaques<h2>{{rows|sum(attribute='attacks')}}</h2></div><div class="stat">3 étoiles<h2>{{rows|sum(attribute='triples')}}</h2></div><div class="stat">Attaques manquées<h2>{{missed}}</h2></div></div><section><h2>Classement des attaquants</h2><table><thead><tr><th>Joueur</th><th>Étoiles</th><th>Étoiles / attaque</th><th>Destruction</th><th>3 étoiles</th><th>Participation</th><th>Fiabilité</th></tr></thead><tbody>{% for p in rows %}<tr><td><details><summary>{{p.name}}</summary>{% for h in p.history|sort(attribute='date',reverse=true) %}<p>{{h.date}} · {{h.kind}} · {{h.opponent}} · {{h.stars}} ★ · {{h.attacks}} attaques · {{h.missed}} manquées</p>{% endfor %}</details></td><td>{{p.stars}}</td><td>{{'%.2f'|format(p.average)}}</td><td>{{'%.1f'|format(p.destruction)}} %</td><td>{{p.triples}} ({{'%.1f'|format(p.triple_rate)}} %)</td><td>{{'%.1f'|format(p.participation)}} %</td><td>{{'%.1f'|format(p.reliability)}} %</td></tr>{% else %}<tr><td colspan="7">Aucun historique terminé disponible.</td></tr>{% endfor %}</tbody></table><small>Participation = attaques utilisées / prévues. Fiabilité = guerres avec toutes les attaques utilisées / guerres disputées.</small></section><section><h2>Alertes : attaques manquées</h2>{% for name,n,date,k in alerts %}<p class="warn">{{name}} · {{n}} manquée(s) · {{date}} · {{k}}</p>{% else %}<p>Aucune alerte dans les archives sélectionnées.</p>{% endfor %}</section><section><h2>Équipe CWL suggérée</h2><p>Score : 40 % participation, 40 % étoiles moyennes, 20 % fiabilité. Sans historique : classement secondaire par HDV. Sélection indicative, à confirmer dans le jeu.</p><table id="v9team"><tr><th>Joueur</th><th>HDV</th><th>Score</th><th>Statut</th></tr>{% for p in candidates %}<tr><td>{{p.name}}</td><td>{{p.hdv}}</td><td>{{p.score if p.score is not none else 'Sans historique'}}</td><td><select class="v9status"><option {% if loop.index<=size %}selected{% endif %}>Titulaire</option><option {% if loop.index>size %}selected{% endif %}>Remplaçant</option><option>Indisponible</option></select></td></tr>{% endfor %}</table><p id="v9count"></p><small>Les changements de statut sont locaux à cette page et ne sont pas enregistrés.</small></section><script>(()=>{const s=Array.from(document.querySelectorAll('.v9status'));function count(){document.getElementById('v9count').textContent=s.filter(x=>x.value==='Titulaire').length+' / {{size}} titulaires sélectionnés'}s.forEach(x=>x.onchange=count);count()})()</script>""",month=month,kind=kind,size=size,errors=errors,rows=rows,alerts=alerts,missed=sum(x[1] for x in alerts),candidates=candidates)
+
+@app.post("/progression-goal")
+@auth
+def progression_goal():
+    if not hmac.compare_digest(request.form.get("csrf",""),session.get("csrf","!")): abort(403)
+    tag=request.form.get("tag","")
+    try: goal=int(request.form.get("goal",""))
+    except ValueError: abort(400)
+    if not 0<=goal<=100000: abort(400)
+    with db() as conn:
+        progression_init(conn)
+        if not conn.execute("SELECT 1 FROM player_daily WHERE tag=%s LIMIT 1",(tag,)).fetchone(): abort(400)
+        conn.execute("CREATE TABLE IF NOT EXISTS progression_goals (tag text PRIMARY KEY, goal integer NOT NULL CHECK(goal>=0))")
+        conn.execute("INSERT INTO progression_goals VALUES (%s,%s) ON CONFLICT(tag) DO UPDATE SET goal=EXCLUDED.goal",(tag,goal))
+    return redirect("/progression")
