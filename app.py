@@ -2671,7 +2671,7 @@ def cwl_master():
     if not 1<=day<=7: abort(400)
     clan,error=api(clanpath())
     members={m["tag"]:m for m in clan.get("memberList",[])}
-    standings=[];players={};rotation={};seasons=[];records=[];team={};opponents=[];warning="";history=[];matches=[];eligible=set(members);registered=[]
+    standings=[];players={};rotation={};seasons=[];records=[];team={};opponents=[];warning="";history=[];matches=[];eligible=set(members);registered=[];individual={};season_matches=[]
     if request.method=="POST" and not hmac.compare_digest(request.form.get("csrf",""),session.get("csrf","!")): abort(403)
     try:
         with db() as conn:
@@ -2690,7 +2690,7 @@ def cwl_master():
             opponents=[x for x in group.get("clans",[]) if x.get("tag")!=TAG]
             registered=next((x.get("members",[]) for x in group.get("clans",[]) if x.get("tag")==TAG),[])
             eligible={m["tag"] for m in registered} if registered else set(members)
-            members.update({m["tag"]:m for m in registered})
+            members.update({m["tag"]:{**members.get(m["tag"],{}),**m} for m in registered})
             if request.method=="POST":
                 if error: abort(503)
                 selected=request.form.getlist("selected")
@@ -2714,6 +2714,7 @@ def cwl_master():
             for s in seasons[:12]:
                 with conn.transaction():
                     rows=conn.execute("SELECT payload FROM cwl_match_archive WHERE season=%s",(s,)).fetchall()
+                season_matches.extend((s,x[0]) for x in rows)
                 _,ps=cwl_master_stats([x[0] for x in rows])
                 records.append((s,sum(x["stars"] for x in ps.values()),sum(x["used"] for x in ps.values()),sum(x["expected"]-x["used"] for x in ps.values())))
     except (ValueError,TypeError): abort(400)
@@ -2722,10 +2723,11 @@ def cwl_master():
         if isinstance(exc,HTTPException): raise
         warning="Certaines données sont indisponibles."
     ranking=sorted(players.items(),key=lambda x:(x[1]["score"] is not None,x[1]["score"] or 0,x[1]["stars"]),reverse=True)
+    individual=cwl_individual_records(season_matches)
     bonuses=cwl_bonus_candidates(players)
     scenarios=cwl_rank_scenarios(standings,size)
     champions=[(label,max(records,key=lambda x:x[index])) for label,index in (("Étoiles",1),("Attaques",2))] if records else []
-    return page("""<div class="hero"><h2>CWL Master Ultimate</h2></div><p class="warn">{{error or ''}} {{warning}}</p><p>Archives observées uniquement. <a href="/cwl">Actualiser les données CWL</a> · <a href="/war-intelligence?kind=cwl">Composition de l'équipe</a></p><form method="get"><input type="month" name="season" value="{{season}}"><select name="size"><option {% if size==15 %}selected{% endif %}>15</option><option {% if size==30 %}selected{% endif %}>30</option></select><select name="day">{% for d in range(1,8) %}<option {% if d==day %}selected{% endif %}>{{d}}</option>{% endfor %}</select><button>Afficher</button></form><section><h2>Rotation et plan quotidien · journée {{day}}</h2><p>Choisir exactement {{size}} joueurs. {{ "Inscriptions CWL archivées vérifiées." if registered else "Inscriptions non confirmées : effectif actuel utilisé à titre provisoire." }} Les cibles et consignes sont indicatives, sans modification dans le jeu.</p><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><table><tr><th>Choix</th><th>Joueur</th><th>HDV</th><th>Équipe</th><th>Cible</th><th>Consigne</th></tr>{% for t,m in members.items() %}<tr><td><input type="checkbox" name="selected" value="{{t}}" {% if t not in eligible %}disabled{% endif %} {% if t in rotation or (not rotation and team.get(t)=='Titulaire') %}checked{% endif %}></td><td>{{m.name}}</td><td>{{m.townHallLevel}}</td><td>{{team.get(t,'N/D')}}</td><td><input name="target_{{t}}" maxlength="80" value="{{rotation.get(t,('',''))[0]}}"></td><td><input name="note_{{t}}" maxlength="300" value="{{rotation.get(t,('',''))[1]}}"></td></tr>{% endfor %}</table><button>Enregistrer la journée</button></form>{% for d,a,stamp in history %}<p>J{{d}} · {{a}} · {{stamp}}</p>{% endfor %}</section><section><h2>Adversaires et classement observé</h2>{% for m in opponents %}<p>{{m.name}} · {{m.members|length}} inscrits</p>{% endfor %}<table><tr><th>Clan</th><th>Étoiles avec bonus</th><th>Victoires</th><th>Guerres</th><th>Scénario +10 étoiles</th></tr>{% for r in standings %}<tr><td>{{r.name}}</td><td>{{r.stars}}</td><td>{{r.wins}}</td><td>{{r.wars}}</td><td>{{r.stars+10}}</td></tr>{% endfor %}</table></section><section><h2>Scénarios de classement</h2><p>Projection indépendante par clan, de zéro à un maximum théorique de 3 étoiles par base et 10 de bonus par guerre restante. Les maxima ne sont pas simultanément réalisables.</p>{% for name,low,high in scenarios %}<p>{{name}} : {{low}} à {{high}} étoiles</p>{% endfor %}</section><section><h2>Évaluation et bonus consultatifs</h2><p>Candidats : au moins trois guerres observées et aucune attaque manquée.</p>{% for t,r in bonuses %}<p>{{members.get(t,{}).get("name",t)}} · {{r.stars}} étoiles · score {{r.score}}</p>{% else %}<p>Aucun candidat confirmé.</p>{% endfor %}<p>Score guerrier existant, minimum trois guerres. Aucun bonus distribué automatiquement.</p><table><tr><th>Joueur</th><th>Étoiles</th><th>Participation</th><th>Score</th></tr>{% for t,r in ranking %}<tr><td>{{members.get(t,{}).get('name',t)}}</td><td>{{r.stars}}</td><td>{{r.participation}}%</td><td>{{r.score if r.score is not none else 'N/D'}}</td></tr>{% endfor %}</table></section><section><h2>Comparaison des saisons et records observés</h2>{% for label,r in champions %}<p>Record {{label}} : {{r[0]}} · {{r[1] if label=="Étoiles" else r[2]}}</p>{% endfor %}<table><tr><th>Saison</th><th>Étoiles</th><th>Attaques</th><th>Manquées</th></tr>{% for s,stars,used,missed in records %}<tr><td>{{s}}</td><td>{{stars}}</td><td>{{used}}</td><td>{{missed}}</td></tr>{% endfor %}</table></section>""",season=season,size=size,day=day,members=members,team=team,rotation=rotation,history=history,opponents=opponents,standings=standings,ranking=ranking,records=records,error=error,warning=warning,eligible=eligible,registered=registered,bonuses=bonuses,scenarios=scenarios,champions=champions)
+    return page("""<div class="hero"><h2>CWL Master Ultimate</h2></div><p class="warn">{{error or ''}} {{warning}}</p><p>Archives observées uniquement. <a href="/cwl">Actualiser les données CWL</a> · <a href="/war-intelligence?kind=cwl">Composition de l'équipe</a></p><form method="get"><input type="month" name="season" value="{{season}}"><select name="size"><option {% if size==15 %}selected{% endif %}>15</option><option {% if size==30 %}selected{% endif %}>30</option></select><select name="day">{% for d in range(1,8) %}<option {% if d==day %}selected{% endif %}>{{d}}</option>{% endfor %}</select><button>Afficher</button></form><section><h2>Rotation et plan quotidien · journée {{day}}</h2><p>Choisir exactement {{size}} joueurs. {{ "Inscriptions CWL archivées vérifiées." if registered else "Inscriptions non confirmées : effectif actuel utilisé à titre provisoire." }} Les cibles et consignes sont indicatives, sans modification dans le jeu.</p><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><table><tr><th>Choix</th><th>Joueur</th><th>HDV</th><th>Équipe</th><th>Cible</th><th>Consigne</th></tr>{% for t,m in members.items() %}<tr><td><input type="checkbox" name="selected" value="{{t}}" {% if t not in eligible %}disabled{% endif %} {% if t in rotation or (not rotation and team.get(t)=='Titulaire') %}checked{% endif %}></td><td>{{m.name}}</td><td>{{m.townHallLevel}}</td><td>{{team.get(t,'N/D')}}</td><td><input name="target_{{t}}" maxlength="80" value="{{rotation.get(t,('',''))[0]}}"></td><td><input name="note_{{t}}" maxlength="300" value="{{rotation.get(t,('',''))[1]}}"></td></tr>{% endfor %}</table><button>Enregistrer la journée</button></form>{% for d,a,stamp in history %}<p>J{{d}} · {{a}} · {{stamp}}</p>{% endfor %}</section><section><h2>Adversaires et classement observé</h2>{% for m in opponents %}<p>{{m.name}} · {{m.members|length}} inscrits</p>{% endfor %}<table><tr><th>Clan</th><th>Étoiles avec bonus</th><th>Victoires</th><th>Guerres</th><th>Scénario +10 étoiles</th></tr>{% for r in standings %}<tr><td>{{r.name}}</td><td>{{r.stars}}</td><td>{{r.wins}}</td><td>{{r.wars}}</td><td>{{r.stars+10}}</td></tr>{% endfor %}</table></section><section><h2>Scénarios de classement</h2><p>Projection indépendante par clan, de zéro à un maximum théorique de 3 étoiles par base et 10 de bonus par guerre restante. Les maxima ne sont pas simultanément réalisables.</p>{% for name,low,high in scenarios %}<p>{{name}} : {{low}} à {{high}} étoiles</p>{% endfor %}</section><section><h2>Évaluation et bonus consultatifs</h2><p>Candidats : au moins trois guerres observées et aucune attaque manquée.</p>{% for t,r in bonuses %}<p>{{members.get(t,{}).get("name",t)}} · {{r.stars}} étoiles · score {{r.score}}</p>{% else %}<p>Aucun candidat confirmé.</p>{% endfor %}<p>Score guerrier existant, minimum trois guerres. Aucun bonus distribué automatiquement.</p><table><tr><th>Joueur</th><th>Étoiles</th><th>Participation</th><th>Score</th></tr>{% for t,r in ranking %}<tr><td>{{members.get(t,{}).get('name',t)}}</td><td>{{r.stars}}</td><td>{{r.participation}}%</td><td>{{r.score if r.score is not none else 'N/D'}}</td></tr>{% endfor %}</table></section><section><h2>Records individuels CWL · 12 saisons archivées</h2><table><tr><th>Joueur</th><th>Étoiles</th><th>Triples</th><th>Attaques</th><th>Manquées</th><th>Meilleure saison</th></tr>{% for t,r in individual.items() %}<tr><td>{{r.name}}</td><td>{{r.stars}}</td><td>{{r.triples}}</td><td>{{r.used}}</td><td>{{r.missed}}</td><td>{{r.best}} ★ · {{r.season}}</td></tr>{% else %}<tr><td colspan="6">Aucune guerre terminée archivée.</td></tr>{% endfor %}</table></section><section><h2>Comparaison des saisons et records observés</h2>{% for label,r in champions %}<p>Record {{label}} : {{r[0]}} · {{r[1] if label=="Étoiles" else r[2]}}</p>{% endfor %}<table><tr><th>Saison</th><th>Étoiles</th><th>Attaques</th><th>Manquées</th></tr>{% for s,stars,used,missed in records %}<tr><td>{{s}}</td><td>{{stars}}</td><td>{{used}}</td><td>{{missed}}</td></tr>{% endfor %}</table></section>""",season=season,size=size,day=day,members=members,team=team,rotation=rotation,history=history,opponents=opponents,standings=standings,ranking=ranking,records=records,error=error,warning=warning,eligible=eligible,registered=registered,bonuses=bonuses,scenarios=scenarios,champions=champions,individual=individual)
 
 
 def cwl_bonus_candidates(players):
@@ -2733,3 +2735,25 @@ def cwl_bonus_candidates(players):
 
 def cwl_rank_scenarios(standings,size):
     return [(r["name"],r["stars"],r["stars"]+max(0,7-r["wars"])*(3*size+10)) for r in standings]
+
+
+def cwl_individual_records(season_matches):
+    totals={};seen=set()
+    for season,w in season_matches:
+        if w.get("state")!="warEnded": continue
+        a,b=w.get("clan",{}),w.get("opponent",{})
+        if b.get("tag")==TAG: a,b=b,a
+        if a.get("tag")!=TAG: continue
+        key=(season,w.get("endTime"),b.get("tag"))
+        if key in seen: continue
+        seen.add(key)
+        for m in a.get("members",[]):
+            t=m["tag"]; attacks=m.get("attacks",[])[:1]
+            r=totals.setdefault(t,dict(name=m.get("name",t),stars=0,triples=0,used=0,missed=0,seasons={}))
+            stars=sum(x.get("stars",0) for x in attacks)
+            r["stars"]+=stars;r["triples"]+=sum(x.get("stars")==3 for x in attacks)
+            r["used"]+=len(attacks);r["missed"]+=1-len(attacks)
+            r["seasons"][season]=r["seasons"].get(season,0)+stars
+    for r in totals.values():
+        r["season"],r["best"]=max(r["seasons"].items(),key=lambda x:(x[1],x[0]))
+    return dict(sorted(totals.items(),key=lambda x:(x[1]["stars"],x[1]["triples"]),reverse=True))
