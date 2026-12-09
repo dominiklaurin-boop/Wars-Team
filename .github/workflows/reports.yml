@@ -20,6 +20,18 @@ jobs:
           t,c=app.report_totals([],[(date(2026,1,1),'A',{'hero':10}),(date(2026,1,2),'A',{'hero':12})],[])
           assert t['gains']==2 and c['progression']==1
           assert app.report_score({'participation':95},{'wars':3})==95
+          assert app.report_health({'attacks':10,'participation':100,'average':90,'stars':27},{'wars':3})==95
+          assert app.report_health({'attacks':0},{'wars':0}) is None
+          import ast
+          from jinja2 import Environment
+          tree=ast.parse(open('app.py',encoding='utf-8').read())
+          for node in tree.body:
+              if isinstance(node,ast.FunctionDef) and node.name in ('reports','report_archive'):
+                  for call in ast.walk(node):
+                      if isinstance(call,ast.Call) and isinstance(call.func,ast.Name) and call.func.id=='page' and isinstance(call.args[0],ast.Constant):
+                          Environment().parse(call.args[0].value)
           with app.app.test_client() as client:
               assert client.get('/reports').status_code in (302,303)
+              assert client.get('/reports/archive').status_code in (302,303)
+              assert client.post('/reports/archive').status_code in (302,303)
           PY
