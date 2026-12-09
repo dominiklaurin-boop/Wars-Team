@@ -1594,25 +1594,84 @@ def custom_limits():
         limits[int(k)]=v
     return limits
 
+def notification_init(conn):
+    conn.execute("CREATE TABLE IF NOT EXISTS chief_notifications (key text PRIMARY KEY, category text NOT NULL, priority integer NOT NULL, message text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())")
+    conn.execute("CREATE TABLE IF NOT EXISTS chief_notification_state (chief text NOT NULL, key text NOT NULL REFERENCES chief_notifications(key), read_at timestamptz, archived boolean NOT NULL DEFAULT false, PRIMARY KEY(chief,key))")
+
+def collect_notifications(conn):
+    from datetime import timedelta
+    import hashlib
+    errors=[]
+    def add(key,category,priority,message):
+        key=hashlib.sha256(key.encode()).hexdigest()
+        conn.execute("INSERT INTO chief_notifications(key,category,priority,message) VALUES (%s,%s,%s,%s) ON CONFLICT(key) DO NOTHING",(key,category,priority,message))
+    for source in ("members","wars","notes","progress"):
+        try:
+            with conn.transaction():
+                if source=="members":
+                    for ident,name,event in conn.execute("SELECT id,name,event FROM member_events WHERE event IN ('arrival','departure') ORDER BY id DESC LIMIT 100").fetchall():
+                        add("member:"+str(ident),"Membres",2 if event=="departure" else 1,name+" · "+("Arrivée" if event=="arrival" else "Départ"))
+                elif source=="wars":
+                    for kind,end,opp,payload in conn.execute("SELECT kind,end_time,opponent,payload FROM war_archive WHERE payload->>'state'='warEnded' ORDER BY end_time DESC LIMIT 30").fetchall():
+                        for m in payload.get("clan",{}).get("members",[]):
+                            missed=max(0,payload.get("attacksPerMember",1 if kind=="cwl" else 2)-len(m.get("attacks",[])))
+                            if missed and m.get("tag"):
+                                add("war:"+kind+":"+end+":"+opp+":"+m["tag"],"CWL" if kind=="cwl" else "GDC",3 if kind=="cwl" else 2,m.get("name","")+" · "+str(missed)+" attaque(s) manquée(s) · "+end[:8])
+                elif source=="notes":
+                    for ident,revision,tag in conn.execute("SELECT id,revision,tag FROM chief_notes WHERE priority='urgent' AND NOT archived").fetchall():
+                        add("note:"+str(ident)+":"+str(revision),"Commentaires",3,"Note urgente à consulter · "+tag)
+                else:
+                    today=datetime.now(timezone.utc).date()
+                    rows=conn.execute("SELECT tag,day,name,levels FROM player_daily WHERE day >= %s ORDER BY tag,day",(today-timedelta(days=14),)).fetchall()
+                    players={}
+                    for tag,day,name,levels in rows:
+                        if isinstance(levels,dict): players.setdefault(tag,[]).append((day,name,levels))
+                    for tag,items in players.items():
+                        if len(items)<2 or items[-1][0]<today-timedelta(days=2): continue
+                        gain=sum(max(0,v-prev[k]) for (_,_,prev),(_,_,cur) in zip(items,items[1:]) for k,v in cur.items() if k in prev and isinstance(v,int) and isinstance(prev[k],int))
+                        if gain>=20:
+                            add("progress:"+tag+":"+today.strftime("%G-%V"),"Progression",1,items[-1][1]+" · "+str(gain)+" niveaux gagnés sur les relevés des 14 derniers jours")
+        except Exception: errors.append(source)
+    return errors
+
+@app.post("/notifications/state")
+@auth
+def notification_state():
+    if not hmac.compare_digest(request.form.get("csrf",""),session.get("csrf","!")): abort(403)
+    chief=session["username"].casefold()
+    action=request.form.get("action","")
+    key=request.form.get("key","")
+    with db() as conn:
+        notification_init(conn)
+        if action=="read_all":
+            conn.execute("INSERT INTO chief_notification_state(chief,key,read_at) SELECT %s,key,now() FROM chief_notifications ON CONFLICT(chief,key) DO UPDATE SET read_at=COALESCE(chief_notification_state.read_at,now())",(chief,))
+        elif action in ("read","unread","archive","restore"):
+            if not conn.execute("SELECT 1 FROM chief_notifications WHERE key=%s",(key,)).fetchone(): abort(404)
+            conn.execute("INSERT INTO chief_notification_state(chief,key) VALUES (%s,%s) ON CONFLICT DO NOTHING",(chief,key))
+            if action in ("read","unread"):
+                conn.execute("UPDATE chief_notification_state SET read_at=CASE WHEN %s THEN now() ELSE NULL END WHERE chief=%s AND key=%s",(action=="read",chief,key))
+            else:
+                conn.execute("UPDATE chief_notification_state SET archived=%s WHERE chief=%s AND key=%s",(action=="archive",chief,key))
+        else: abort(400)
+    return redirect("/notifications")
+
 @app.route("/notifications")
 @auth
 def notifications():
-    notices=[]
-    error=""
+    notices=[]; error=""; unread=0
+    chief=session["username"].casefold()
     try:
         with db() as conn:
-            roster_init(conn)
-            archive_init(conn)
-            for name,event,when in conn.execute("SELECT name,event,observed_at FROM member_events WHERE event IN ('arrival','departure') ORDER BY id DESC LIMIT 30").fetchall():
-                notices.append((when,name+" · "+("Arrivée" if event=="arrival" else "Départ")))
-            for name in conn.execute("SELECT name FROM member_roster WHERE active AND watch ORDER BY name").fetchall():
-                notices.append((None,name[0]+" · À surveiller"))
-            for kind,payload in conn.execute("SELECT kind,payload FROM war_archive WHERE payload->>'state'='warEnded' ORDER BY end_time DESC LIMIT 10").fetchall():
-                for m in payload.get("clan",{}).get("members",[]):
-                    missed=max(0,payload.get("attacksPerMember",1 if kind=="cwl" else 2)-len(m.get("attacks",[])))
-                    if missed: notices.append((None,m.get("name","")+" · "+str(missed)+" attaque(s) manquée(s) · "+payload.get("endTime","")[:8]))
+            notification_init(conn)
+            errors=collect_notifications(conn)
+            if errors: error="Sources partiellement indisponibles : "+", ".join(errors)
+            notices=conn.execute("SELECT n.key,n.category,n.priority,n.message,n.created_at AT TIME ZONE 'America/Toronto',s.read_at IS NOT NULL,COALESCE(s.archived,false) FROM chief_notifications n LEFT JOIN chief_notification_state s ON s.key=n.key AND s.chief=%s ORDER BY n.priority DESC,n.created_at DESC",(chief,)).fetchall()
+            unread=sum(not r[5] and not r[6] for r in notices)
     except Exception: error="Notifications temporairement indisponibles."
-    return page("""<div class="hero"><div class="eyebrow">V13 · CENTRE DE NOTIFICATIONS</div><h2>Notifications du clan</h2></div><p class="warn">{{error}}</p><section>{% for when,message in notices %}<p>{{when.strftime('%Y-%m-%d') if when else '⚠'}} · {{message}}</p>{% else %}<p>Aucune notification observée.</p>{% endfor %}</section><small>Alertes internes calculées à partir des archives, sans envoi externe.</small>""",notices=notices,error=error)
+    from flask import make_response
+    response=make_response(page("""<div class="hero"><div class="eyebrow">V21.6 · NOTIFICATIONS ULTIMATE</div><h2>Centre de notifications</h2><p>{{unread}} non lue(s) · {{session.username}}</p></div><p class="warn">{{error}}</p><section><form method="post" action="/notifications/state"><input type="hidden" name="csrf" value="{{session.csrf}}"><button name="action" value="read_all">Tout marquer comme lu</button></form><input id="notify-q" placeholder="Rechercher"><select id="notify-cat"><option value="">Toutes catégories</option>{% for cat in ["GDC","CWL","Membres","Commentaires","Progression"] %}<option>{{cat}}</option>{% endfor %}</select><select id="notify-state"><option value="active">Actives</option><option value="unread">Non lues</option><option value="archived">Archivées</option><option value="">Toutes</option></select>{% for key,cat,priority,message,when,read,archived in notices %}<article class="notify-item" data-cat="{{cat}}" data-read="{{'yes' if read else 'no'}}" data-arch="{{'yes' if archived else 'no'}}" style="background:#252831;border:1px solid #6a5945;border-radius:12px;padding:14px;margin:10px 0"><h3>{{cat}} · {{["","Information","Importante","Urgente"][priority]}} · {{"Lue" if read else "Non lue"}}</h3><p>{{message}}</p><small>Détectée le {{when}} (Québec)</small>{% if cat=="Commentaires" %}<p><a href="/comments">Consulter les notes</a></p>{% endif %}<form method="post" action="/notifications/state"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="key" value="{{key}}"><button name="action" value="{{'unread' if read else 'read'}}">{{"Marquer non lue" if read else "Marquer lue"}}</button><button name="action" value="{{'restore' if archived else 'archive'}}">{{"Restaurer" if archived else "Archiver"}}</button></form></article>{% else %}<p>Aucune notification observée.</p>{% endfor %}</section><script>(()=>{const q=document.getElementById("notify-q"),cat=document.getElementById("notify-cat"),state=document.getElementById("notify-state");function filter(){document.querySelectorAll(".notify-item").forEach(n=>{const a=n.dataset.arch==="yes",r=n.dataset.read==="yes";n.hidden=!(n.textContent.toLowerCase().includes(q.value.toLowerCase())&&(!cat.value||n.dataset.cat===cat.value)&&(!state.value||(state.value==="archived"?a:!a&&(state.value!=="unread"||!r))))})}for(const el of [q,cat,state])el.addEventListener("input",filter);filter()})();</script><small>Alertes internes détectées lors de la consultation. Aucun envoi externe.</small>""",notices=notices,error=error,unread=unread))
+    response.headers["Cache-Control"]="no-store, private"
+    return response
 
 @app.route("/administration",methods=["GET","POST"])
 @auth
