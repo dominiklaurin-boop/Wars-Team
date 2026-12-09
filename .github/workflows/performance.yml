@@ -58,4 +58,22 @@ jobs:
           assert app.api_ttl(app.clanpath('/currentwar/leaguegroup'))==60
           assert app.api_ttl(app.clanpath())==300
           assert app.api_ttl('/players/%23TEST')==900
+          p={'tag':'#TEST','townHallLevel':18,'heroes':[],'troops':[],'spells':[]}
+          path='/players/%23TEST'
+          app.cache[path]=(time.monotonic(),p)
+          assert app.fresh_profile(p)
+          assert not app.fresh_profile(dict(p))
+          app.cache[path]=(time.monotonic()-901,p)
+          assert not app.fresh_profile(p)
+          members=[{'tag':'#TEST','name':'Test'}]
+          with patch.object(app._roster_pool,'submit') as submit:
+              app.cache[app.clanpath()]=(time.monotonic()-301,{'members':1,'memberList':members})
+              app.queue_roster(members)
+              assert not submit.called
+              app.cache[app.clanpath()]=(time.monotonic(),{'members':2,'memberList':members})
+              app.queue_roster(members)
+              assert not submit.called
+              app.cache[app.clanpath()]=(time.monotonic(),{'members':1,'memberList':members})
+              app.queue_roster(members)
+              assert submit.call_count==1
           PY
