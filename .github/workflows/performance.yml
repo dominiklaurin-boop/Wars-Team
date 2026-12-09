@@ -127,4 +127,8 @@ jobs:
               for constant in inspect.unwrap(fn).__code__.co_consts:
                   if isinstance(constant,str) and '<div class="hero">' in constant:
                       Environment().parse(constant)
+          scenario=app.planner_scenario({'teamSize':5,'attacksPerMember':2,'clan':{'stars':10},'opponent':{'stars':12}},2)
+          assert scenario[0]==(0,3,True)
+          assert scenario[-1]==(3,6,False)
+          assert app.planner_scenario({'teamSize':5,'clan':{'stars':15},'opponent':{'stars':15}},0)==[(0,1,False)]
           PY
