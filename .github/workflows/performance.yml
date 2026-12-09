@@ -1,0 +1,61 @@
+name: Performance validation
+on: [push]
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile app.py
+      - run: |
+          git show c195e79105fb00645b0e264beec3f126fd07e185:app.py > baseline_v24.py
+          python - <<'PY'
+          import os,time,threading,importlib
+          from concurrent.futures import ThreadPoolExecutor
+          from unittest.mock import patch
+          os.environ['COC_TOKEN']='test-only'
+          def benchmark(module):
+              m=importlib.import_module(module)
+              path='/players/%23TEST'
+              m.cache.clear()
+              lock=threading.Lock()
+              barrier=threading.Barrier(8)
+              calls=0
+              class Reply:
+                  status_code=200
+                  def json(self): return {'tag':'#TEST'}
+              def get(*a,**kw):
+                  nonlocal calls
+                  with lock: calls+=1
+                  time.sleep(.05)
+                  return Reply()
+              def task(i):
+                  barrier.wait(timeout=5)
+                  return m.api(path)
+              with patch.object(m.requests.Session,'get',get):
+                  start=time.perf_counter()
+                  with ThreadPoolExecutor(max_workers=8) as pool:
+                      results=list(pool.map(task,range(8)))
+                  elapsed=time.perf_counter()-start
+                  assert all(d.get('tag')=='#TEST' and e is None for d,e in results)
+                  cold=calls
+                  start=time.perf_counter()
+                  for _ in range(1000): assert m.api(path)[1] is None
+                  warm=time.perf_counter()-start
+                  assert calls==cold
+              print(f'{module}: concurrent network calls={cold}, batch seconds={elapsed:.6f}, 1000 warm calls seconds={warm:.6f}')
+              return cold
+          before=benchmark('baseline_v24')
+          after=benchmark('app')
+          assert after==1 and before>after
+          import app
+          assert app.api_ttl(app.clanpath('/currentwar'))==60
+          assert app.api_ttl(app.clanpath('/currentwar/leaguegroup'))==60
+          assert app.api_ttl(app.clanpath())==300
+          assert app.api_ttl('/players/%23TEST')==900
+          PY
