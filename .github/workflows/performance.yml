@@ -144,4 +144,10 @@ jobs:
           assert records['#A']['stars']==3 and records['#A']['triples']==1
           assert records['#B']['missed']==1 and records['#B']['used']==0
           assert app.cwl_individual_records([])=={}
+          assert client.get('/premium-players').status_code==302
+          assert client.get('/premium-experience.js').status_code==302
+          assert 'px-center' in inspect.getsource(app.page)
           PY
+
+      - name: Premium JavaScript syntax
+        run: node --check premium-experience.js
