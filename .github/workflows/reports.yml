@@ -1,0 +1,25 @@
+name: Reports validation
+on: [push]
+jobs:
+  reports:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile app.py
+      - run: |
+          python - <<'PY'
+          import app
+          from datetime import date
+          t,c=app.report_totals([],[],[])
+          assert t['participation'] is None
+          assert app.report_score(t,c) is None
+          t,c=app.report_totals([],[(date(2026,1,1),'A',{'hero':10}),(date(2026,1,2),'A',{'hero':12})],[])
+          assert t['gains']==2 and c['progression']==1
+          assert app.report_score({'participation':95},{'wars':3})==95
+          with app.app.test_client() as client:
+              assert client.get('/reports').status_code in (302,303)
+          PY
