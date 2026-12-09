@@ -771,11 +771,11 @@ def progression():
                         if category in breakdown: breakdown[category]+=gain; totals[category]+=gain
                         changes.append((day,key.split("|")[-1],previous[key],value,gain))
             daily={}
-            for day,unit,before,after,gain in changes:
+            for day,changed_unit,before,after,gain in changes:
                 daily[day]=daily.get(day,0)+gain
             last_gain=None
             for i in range(1,len(items)):
-                if any(k in items[i-1][2] and v>items[i-1][2][k] for k,v in items[i][2].items()): last_gain=items[i][0]
+                if any(k in items[i-1][2] and isinstance(v,int) and isinstance(items[i-1][2][k],int) and v>items[i-1][2][k] for k,v in items[i][2].items()): last_gain=items[i][0]
             stale=len(items)>1 and (today-(last_gain or items[0][0])).days>=14 and (today-items[-1][0]).days<=2
             latest=items[-1][2]
             caps=limits.get(latest.get("HDV"),[])
