@@ -147,6 +147,20 @@ jobs:
           assert client.get('/premium-players').status_code==302
           assert client.get('/premium-experience.js').status_code==302
           assert 'px-center' in inspect.getsource(app.page)
+          from unittest.mock import patch
+          with client.session_transaction() as sess:
+              sess.update(ok=True,username='test',csrf='test')
+          with patch.object(app,'api',return_value=({'memberList':[{'tag':'#ABC','name':'Test','townHallLevel':18,'role':'member'}]},None)):
+              response=client.get('/premium-players')
+              assert response.status_code==200 and response.json['players'][0]['hdv']==18
+          with patch.object(app,'api',return_value=({},'indisponible')):
+              assert client.get('/premium-players').status_code==503
+          assert client.get('/premium-experience.js').status_code==200
+          with app.app.test_request_context('/'):
+              from flask import session
+              session.update(ok=True,username='test',csrf='test')
+              html=app.page('<section>Test</section>')
+              assert 'px-query' in html and '/premium-experience.js' in html
           PY
 
       - name: Premium JavaScript syntax
