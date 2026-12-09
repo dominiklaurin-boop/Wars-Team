@@ -1,7 +1,7 @@
 (()=>{'use strict';
 const q=document.getElementById('px-query');if(!q)return;
 const el=id=>document.getElementById(id),make=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n};
-const key='wt-premium:'+ (document.querySelector('header p strong')?.textContent||'chef').toLowerCase();
+const key='wt-premium:'+ (document.querySelector('#wtm-main-nav')?.dataset.account||'chef').toLowerCase();
 let prefs={};try{prefs=JSON.parse(localStorage.getItem(key)||'{}')||{}}catch{}
 const save=()=>{try{localStorage.setItem(key,JSON.stringify(prefs))}catch{}};
 const links=[...document.querySelectorAll('#wtm-main-nav a')].filter(a=>a.getAttribute('href')!='/logout').map(a=>({url:a.getAttribute('href'),name:a.textContent.trim()}));
