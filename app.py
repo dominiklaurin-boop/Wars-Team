@@ -999,6 +999,11 @@ def archive_read(kind,month):
         archive_init(conn)
         return [r[0] for r in conn.execute("SELECT payload FROM war_archive WHERE kind=%s AND month=%s",(kind,month)).fetchall()]
 
+def database_indexes(conn):
+    for statement in ("CREATE INDEX IF NOT EXISTS wt_war_month_kind ON war_archive(month,kind)", "CREATE INDEX IF NOT EXISTS wt_daily_tag_day ON player_daily(tag,day)", "CREATE INDEX IF NOT EXISTS wt_donation_tag_time ON donation_observations(tag,observed_at)"):
+        with conn.transaction():
+            conn.execute(statement)
+
 def observe_war(w,kind,season=None):
     if w.get("state") not in ("inWar","warEnded"): return
     a,b=w.get("clan",{}),w.get("opponent",{})
@@ -1096,6 +1101,10 @@ _progress_last=0
 _progress_running=False
 _progress_pool=ThreadPoolExecutor(max_workers=1)
 
+def fresh_profile(p):
+    entry=cache.get("/players/"+quote(p.get("tag",""),safe=""))
+    return bool(entry and entry[1] is p and time.monotonic()-entry[0]<900 and isinstance(p.get("townHallLevel"),int) and all(isinstance(p.get(k),list) for k in ("heroes","troops","spells")))
+
 def auto_progress_save(profiles):
     global _progress_last,_progress_running
     try:
@@ -1104,7 +1113,8 @@ def auto_progress_save(profiles):
         with db() as conn:
             progression_init(conn)
             for p in profiles:
-                conn.execute("INSERT INTO player_daily VALUES (%s,%s,%s,%s) ON CONFLICT(day,tag) DO UPDATE SET name=EXCLUDED.name,levels=EXCLUDED.levels",(today,p["tag"],p.get("name",""),Jsonb(player_levels(p))))
+                if not fresh_profile(p): continue
+                conn.execute("INSERT INTO player_daily VALUES (%s,%s,%s,%s) ON CONFLICT(day,tag) DO UPDATE SET name=EXCLUDED.name,levels=player_daily.levels || EXCLUDED.levels WHERE NOT EXISTS (SELECT 1 FROM jsonb_each_text(EXCLUDED.levels) AS incoming(k,v) WHERE player_daily.levels ? incoming.k AND (player_daily.levels->>incoming.k)::integer > incoming.v::integer)",(today,p["tag"],p.get("name",""),Jsonb(player_levels(p))))
         with _progress_lock: _progress_last=time.monotonic()
     except Exception:
         app.logger.warning("Automatic progression snapshot failed")
@@ -1163,8 +1173,8 @@ def progression():
                     for p,e in profiles:
                         if e: errors.append(e); continue
                         levels=player_levels(p)
-                        if not levels or not p.get("tag"): continue
-                        conn.execute("INSERT INTO player_daily VALUES (%s,%s,%s,%s) ON CONFLICT(day,tag) DO UPDATE SET name=EXCLUDED.name,levels=EXCLUDED.levels",(today,p["tag"],p.get("name",""),Jsonb(levels)))
+                        if not levels or not p.get("tag") or not fresh_profile(p): continue
+                        conn.execute("INSERT INTO player_daily VALUES (%s,%s,%s,%s) ON CONFLICT(day,tag) DO UPDATE SET name=EXCLUDED.name,levels=player_daily.levels || EXCLUDED.levels WHERE NOT EXISTS (SELECT 1 FROM jsonb_each_text(EXCLUDED.levels) AS incoming(k,v) WHERE player_daily.levels ? incoming.k AND (player_daily.levels->>incoming.k)::integer > incoming.v::integer)",(today,p["tag"],p.get("name",""),Jsonb(levels)))
                         saved+=1
         with db() as conn:
             progression_init(conn)
@@ -1488,6 +1498,8 @@ def roster_init(conn):
 def save_roster(members):
     global _roster_last,_roster_busy
     try:
+        entry=cache.get(clanpath())
+        if not entry or entry[1].get("memberList") is not members or time.monotonic()-entry[0]>=300: return
         with db() as conn:
             roster_init(conn)
             conn.execute("SELECT pg_advisory_xact_lock(217311)")
@@ -1507,6 +1519,11 @@ def save_roster(members):
         with _roster_lock: _roster_busy=False
 def queue_roster(members):
     global _roster_busy
+    entry=cache.get(clanpath())
+    if not entry or entry[1].get("memberList") is not members or time.monotonic()-entry[0]>=300: return
+    if entry[1].get("members")!=len(members) or not members: return
+    if any(not isinstance(m,dict) or not m.get("tag") or not m.get("name") for m in members): return
+    if len({m["tag"] for m in members})!=len(members): return
     with _roster_lock:
         if _roster_busy or (_roster_last and time.monotonic()-_roster_last<900): return
         _roster_busy=True
@@ -2133,6 +2150,9 @@ def administration():
                         limits[str(hdv)]=vals
                         conn.execute("INSERT INTO clan_settings VALUES ('hero_limits',%s) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",(Jsonb(limits),))
                         audit_change(conn,"barème MAX",str(hdv))
+                    elif action=="indexes":
+                        database_indexes(conn)
+                        audit_change(conn,"optimisation","index SQL")
                     elif action!="view": abort(400)
                     audit=conn.execute("SELECT actor,action,target,created_at AT TIME ZONE 'America/Toronto' FROM chief_audit ORDER BY id DESC LIMIT 300").fetchall()
                     tables=[r[0] for r in conn.execute("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename").fetchall()]
@@ -2145,6 +2165,12 @@ def administration():
                         except Exception:
                             diagnostics.append((source,"Indisponible"))
                     diagnostics.append(("Neon","Connexion réussie"))
+                    diagnostics.append(("Stockage PostgreSQL",str(conn.execute("SELECT pg_database_size(current_database())").fetchone()[0])+" octets"))
+                    diagnostics.append(("Quotas Neon / Render / GitHub","À vérifier dans les consoles fournisseurs ; aucun quota estimé"))
+                    with _api_metrics_lock:
+                        diagnostics.append(("API depuis démarrage",str(dict(_api_metrics))))
+                    diagnostics.append(("Collecte membres","Dernier succès il y a "+str(int(time.monotonic()-_roster_last))+" s" if _roster_last else "Aucun succès depuis démarrage"))
+                    diagnostics.append(("Collecte progression","Dernier succès il y a "+str(int(time.monotonic()-_progress_last))+" s" if _progress_last else "Aucun succès depuis démarrage"))
                     for table in tables:
                         if conn.execute("SELECT to_regclass(%s)",(table,)).fetchone()[0]:
                             from psycopg import sql
@@ -2158,7 +2184,7 @@ def administration():
                 from werkzeug.exceptions import HTTPException
                 if isinstance(exc,HTTPException): raise
                 error="Opération indisponible ou paramètres invalides."
-    response=app.make_response(page("""<div class="hero"><div class="eyebrow">V21.7 · ADMINISTRATION ULTIMATE</div><h2>Paramètres et contrôle</h2></div><p class="warn">{{error}}</p><section><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256" autocomplete="off"></label><button name="action" value="view">Consulter</button></form></section>{% if unlocked %}<section><h2>Diagnostic technique</h2>{% for name,status in diagnostics %}<p>{{name}} · {{status}}</p>{% endfor %}<p>Les diagnostics ne révèlent aucune clé ni aucun mot de passe.</p></section><section><h2>Accès des chefs</h2><p>Identifiants déclaratifs : le mot de passe commun ne permet pas de vérifier leur identité.</p>{% for name,when,count in identities %}<p>{{name}} · {{when}} · {{count}} connexion(s)</p>{% endfor %}<h3>Dernières connexions</h3>{% for name,when in connections %}<p>{{when}} · {{name}}</p>{% endfor %}</section><section><h2>Personnalisation</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Titre du centre de commandement<input name="title" value="{{title}}" maxlength="60" required></label><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="settings">Enregistrer</button></form></section><section><h2>Barèmes MAX</h2><table>{% for hdv,vals in limits|dictsort %}<tr><td>HDV {{hdv}}</td>{% for v in vals %}<td>{{v}}</td>{% endfor %}</tr>{% endfor %}</table><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>HDV<input type="number" name="hdv" min="1" max="30" required></label>{% for label in labels %}<label>{{label}}<input type="number" name="hero{{loop.index0}}" min="0" max="300" required></label>{% endfor %}<label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="limits">Enregistrer le barème</button></form></section><section><h2>Contrôle de la base</h2>{% for table,count in counts %}<p>{{table}} · {{count}} lignes</p>{% endfor %}<form method="post" action="/admin-backup"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button>Télécharger la sauvegarde JSON</button></form></section><section><h2>Journal des modifications</h2>{% for actor,action,target,when in audit %}<p>{{when}} · {{actor}} · {{action}} · {{target}}</p>{% endfor %}<small>Identifiants déclaratifs, journal depuis V13.</small></section>{% endif %}""",error=error,unlocked=unlocked,audit=audit,counts=counts,identities=identities,connections=connections,diagnostics=diagnostics,title=settings_read().get("title","Wars Team") if unlocked else "",limits=custom_limits() if unlocked else {},labels=HERO_LABELS))
+    response=app.make_response(page("""<div class="hero"><div class="eyebrow">V21.7 · ADMINISTRATION ULTIMATE</div><h2>Paramètres et contrôle</h2></div><p class="warn">{{error}}</p><section><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256" autocomplete="off"></label><button name="action" value="view">Consulter</button></form></section>{% if unlocked %}<section><h2>Diagnostic technique</h2>{% for name,status in diagnostics %}<p>{{name}} · {{status}}</p>{% endfor %}<p>Les diagnostics ne révèlent aucune clé ni aucun mot de passe.</p></section><section><h2>Accès des chefs</h2><p>Identifiants déclaratifs : le mot de passe commun ne permet pas de vérifier leur identité.</p>{% for name,when,count in identities %}<p>{{name}} · {{when}} · {{count}} connexion(s)</p>{% endfor %}<h3>Dernières connexions</h3>{% for name,when in connections %}<p>{{when}} · {{name}}</p>{% endfor %}</section><section><h2>Personnalisation</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Titre du centre de commandement<input name="title" value="{{title}}" maxlength="60" required></label><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="settings">Enregistrer</button></form></section><section><h2>Barèmes MAX</h2><table>{% for hdv,vals in limits|dictsort %}<tr><td>HDV {{hdv}}</td>{% for v in vals %}<td>{{v}}</td>{% endfor %}</tr>{% endfor %}</table><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>HDV<input type="number" name="hdv" min="1" max="30" required></label>{% for label in labels %}<label>{{label}}<input type="number" name="hero{{loop.index0}}" min="0" max="300" required></label>{% endfor %}<label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="limits">Enregistrer le barème</button></form></section><section><h2>Contrôle de la base</h2><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button name="action" value="indexes">Créer les index non destructifs</button></form>{% for table,count in counts %}<p>{{table}} · {{count}} lignes</p>{% endfor %}<form method="post" action="/admin-backup"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Code administrateur<input type="password" name="admin_code" required maxlength="256"></label><button>Télécharger la sauvegarde JSON</button></form></section><section><h2>Journal des modifications</h2>{% for actor,action,target,when in audit %}<p>{{when}} · {{actor}} · {{action}} · {{target}}</p>{% endfor %}<small>Identifiants déclaratifs, journal depuis V13.</small></section>{% endif %}""",error=error,unlocked=unlocked,audit=audit,counts=counts,identities=identities,connections=connections,diagnostics=diagnostics,title=settings_read().get("title","Wars Team") if unlocked else "",limits=custom_limits() if unlocked else {},labels=HERO_LABELS))
     response.headers["Cache-Control"]="no-store"
     return response
 
