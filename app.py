@@ -22,13 +22,42 @@ def _refresh_cached(path):
     try: api(path, force=True)
     finally:
         with _refresh_lock: _refreshing.discard(path)
+# V25: bounded lock stripes and request metrics (no credentials or payloads).
+_api_locks=[threading.Lock() for _ in range(64)]
+_api_slots=threading.BoundedSemaphore(8)
+_api_metrics=Counter()
+_api_metrics_lock=threading.Lock()
+_api_failures={}
+def api_ttl(path):
+    if "/currentwar" in path or "/clanwarleagues/wars/" in path: return 60
+    if "/capitalraidseasons" in path or path==clanpath(): return 300
+    return 900
+
 def api(path, force=False):
+    started=time.monotonic()
+    with _api_metrics_lock: _api_metrics["calls"]+=1
+    with _api_locks[hash(path)%len(_api_locks)]:
+        old=cache.get(path)
+        if old and (not force and time.monotonic()-old[0]<api_ttl(path) or force and old[0]>=started):
+            with _api_metrics_lock: _api_metrics["hits"]+=1
+            return old[1],None
+        failure=_api_failures.get(path)
+        if failure and time.monotonic()<failure[0]:
+            return {},failure[1]
+        result=_api_fetch(path,force)
+        if result[1]:
+            if len(_api_failures)>=512: _api_failures.clear()
+            _api_failures[path]=(time.monotonic()+15,result[1])
+        else: _api_failures.pop(path,None)
+        return result
+
+def _api_fetch(path, force=False):
     token=os.environ.get("COC_TOKEN","").strip()
     if not token: return {}, "Clé Supercell non configurée."
     if not token.isascii() or any(ch.isspace() for ch in token): return {}, "Format de clé API invalide."
     old=cache.get(path)
     if old and not force:
-        if time.monotonic()-old[0]<900: return old[1],None
+        if time.monotonic()-old[0]<api_ttl(path): return old[1],None
         if path.startswith("/players/") and time.monotonic()-old[0]<3600:
             with _refresh_lock:
                 if path not in _refreshing:
@@ -37,7 +66,9 @@ def api(path, force=False):
             return old[1],None
     try:
         if not hasattr(_http,"session"): _http.session=requests.Session()
-        r=_http.session.get(BASE+path,headers={"Authorization":"Bearer "+token},timeout=(3,5))
+        with _api_slots:
+            with _api_metrics_lock: _api_metrics["network"]+=1
+            r=_http.session.get(BASE+path,headers={"Authorization":"Bearer "+token},timeout=(3,5))
         if r.status_code!=200:
             try: reason=r.json().get("reason","")
             except (ValueError, AttributeError): reason=""
@@ -1078,7 +1109,7 @@ def auto_progress_save(profiles):
 
 def queue_progress(profiles):
     global _progress_running
-    valid=[p for p,e in profiles if not e and p.get("tag") and player_levels(p)]
+    valid=[p for p,e in profiles if not e and p.get("tag") and player_levels(p) and (entry:=cache.get("/players/"+quote(p["tag"],safe=""))) and entry[1] is p and time.monotonic()-entry[0]<900]
     if not valid: return
     with _progress_lock:
         if _progress_running or (_progress_last and time.monotonic()-_progress_last<900): return
