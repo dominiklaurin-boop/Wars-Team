@@ -44,3 +44,18 @@ for (const label of document.querySelectorAll('.v8cards small,.hero-table th but
 const notify=el('notify-state');if(notify){const items=[...document.querySelectorAll('.notify-item')],summary=make('p','');summary.className='px-notify-summary';summary.setAttribute('aria-live','polite');notify.after(summary);function count(){summary.textContent=items.filter(n=>!n.hidden).length+' notification(s) affichée(s)'}for(const id of ['notify-q','notify-cat','notify-state']){const n=el(id);n.addEventListener('input',count)}count()}
 for(const t of document.querySelectorAll('main table')){if(t.id==='heroTable')continue;if(t.tHead)t.classList.add('px-sticky');const parent=t.parentElement;if(parent&&parent.children.length===1)parent.classList.add('px-scroll')}
 })();
+;(()=>{
+ const home=document.querySelector('#war-pick'), planner=document.querySelector('#composition[data-owner]');
+ if(!home&&!planner)return;
+ const key='warsteam:war-picks:'+ (home||planner).dataset.owner.toLowerCase();
+ function read(){try{const list=JSON.parse(localStorage.getItem(key)||'[]');return new Set(Array.isArray(list)?list.filter(x=>typeof x==='string'):[])}catch{return new Set()}}
+ let picks=read();
+ if(planner){if(new URLSearchParams(location.search).get('selection')!=='1')return;
+ function review(){picks=read();let shown=0;for(const row of planner.querySelectorAll('[data-candidate]')){row.hidden=!picks.has(row.dataset.candidate);if(!row.hidden)shown++}document.querySelector('#pick-summary').textContent=shown+' joueur(s) de ta sélection dans l’effectif affiché.'}
+ review();addEventListener('pageshow',review);addEventListener('storage',review);return}
+ let editing=location.hash==='#war-pick';
+ const get=id=>document.getElementById(id);
+ function render(){get('pick-toggle').textContent=editing?'Terminer la sélection':'Préparer une guerre';get('pick-toggle').setAttribute('aria-expanded',String(editing));get('pick-tools').hidden=!editing;get('pick-count').textContent=picks.size+' joueur'+(picks.size>1?'s sélectionnés':' sélectionné');get('pick-review').hidden=!picks.size;get('pick-clear').hidden=!picks.size;for(const box of document.querySelectorAll('#heroTable .pick-player')){box.hidden=!editing;box.checked=picks.has(box.value)}}
+ function save(){try{localStorage.setItem(key,JSON.stringify([...picks]));render()}catch{picks=read();render();get('pick-count').textContent='Autorise le stockage local pour conserver ta sélection.'}}
+ get('pick-toggle').onclick=()=>{editing=!editing;render()};get('pick-clear').onclick=()=>{picks.clear();save()};get('heroTable').addEventListener('change',e=>{if(!e.target.matches('.pick-player'))return;picks=read();if(e.target.checked)picks.add(e.target.value);else picks.delete(e.target.value);save()});document.addEventListener('war-roster-updated',render);addEventListener('storage',()=>{picks=read();render()});render();
+})();
