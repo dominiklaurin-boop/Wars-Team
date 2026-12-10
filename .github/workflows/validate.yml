@@ -110,3 +110,12 @@ jobs:
               dom=subprocess.check_output(['google-chrome','--headless','--no-sandbox','--disable-gpu',f'--window-size={width},780','--dump-dom',path.as_uri()],text=True)
               assert 'data-verified="yes"' in dom,width
           PY
+      - name: Opt-in mobile war reminders
+        env:
+          DATABASE_URL: postgresql://postgres:test-only@localhost:5432/postgres
+          CHEF_PASSWORD: test-only
+          TEST_WAR_PUSH_DATABASE: 'yes'
+        run: |
+          node --check war-push.js
+          python -m py_compile war_push.py
+          python -m unittest -v test_war_push
