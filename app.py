@@ -1690,7 +1690,7 @@ body.dashboard main section.hero-roster{padding:0;overflow:auto!important;max-he
 @media(max-width:760px){ #heroTable{font-size:.85rem}#heroTable td:first-child,#heroTable th:first-child{min-width:94px;max-width:116px;padding-left:8px}#heroTable td{padding:8px 5px}}
 </style><script>(()=>{const $=id=>document.getElementById(id);let col=13,dir=-1,hdv='',busy=false,deadline=Date.now()+900000;const view=$('v29-view'),period=$('v29-period'),gainSort=$('v29-sort'),table=$('heroTable');
 function layout(){table.dataset.view=view.value;table.dataset.period=period.value;gainSort.hidden=period.value==='0';if(gainSort.hidden&&col===14){col=13;dir=-1}gainSort.textContent='Trier par gains '+(col===14&&dir===1?'↑':'↓')}
-view.value=matchMedia('(max-width:760px)').matches?'brief':'full';
+view.value='full';
 view.onchange=()=>{layout();apply()};period.onchange=()=>{if(period.value!=='0'){col=14;dir=-1}layout();apply()};
 gainSort.onclick=()=>{dir=col===14?-dir:-1;col=14;layout();apply()};
 function syncLeagues(){
