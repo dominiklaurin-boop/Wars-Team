@@ -2,3 +2,5 @@ Flask==3.1.2
 gunicorn==23.0.0
 requests==2.32.5
 psycopg[binary]==3.2.13
+pywebpush==2.2.1
+PyJWT[crypto]==2.12.1
