@@ -88,3 +88,25 @@ jobs:
           result=client.get('/reports?mode=month')
           assert result.status_code==200 and b'cible 95' in result.data and b'Suivi mensuel' in result.data
           PY
+      - name: Home hero table on narrow and wide screens
+        run: |
+          python - <<'PY'
+          import ast, pathlib, subprocess
+          from types import SimpleNamespace
+          from jinja2 import Environment
+          source=pathlib.Path("app.py").read_text()
+          template=next(n.value for n in ast.walk(ast.parse(source)) if isinstance(n,ast.Constant) and isinstance(n.value,str) and '<table class="hero-table" id="heroTable"' in n.value)
+          table=template[template.index('<section class="hero-scroll hero-roster"'):template.index('</tbody></table></section>')+len('</tbody></table></section>')]
+          row=dict(m=dict(tag='#P0Y',name='Joueur test',role='member',townHallLevel=16),values=[10]*6,limits=[10]*6,percent=100,league='Ligue',missing=0,total=60)
+          html=Environment().from_string(table).render(rows=[row]*20,labels=['Héros']*6,symbols=['★']*6,url_for=lambda *a,**k:'/player/P0Y')
+          css=template.split('body.dashboard main section.hero-roster{',1)[1].split('</style>',1)[0]
+          test="""<script>const wrapper=document.querySelector('.hero-roster'),table=document.querySelector('table');
+          const ok=table.rows[0].cells.length===14 && table.querySelectorAll('.maxhero .hero-level').length===120 &&
+          wrapper.scrollHeight>wrapper.clientHeight && (innerWidth>760 || wrapper.scrollWidth>wrapper.clientWidth);
+          document.body.dataset.verified=ok?'yes':'no';</script>"""
+          path=pathlib.Path('/tmp/hero-table-test.html')
+          path.write_text('<meta name="viewport" content="width=device-width"><style>body.dashboard main section.hero-roster{'+css+'</style><body class="dashboard"><main>'+html+'</main>'+test)
+          for width in (390,1440):
+              dom=subprocess.check_output(['google-chrome','--headless','--no-sandbox','--disable-gpu',f'--window-size={width},780','--dump-dom',path.as_uri()],text=True)
+              assert 'data-verified="yes"' in dom,width
+          PY
