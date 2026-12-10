@@ -8,6 +8,15 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 3s --health-retries 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -40,4 +49,42 @@ jobs:
               assert client.get(path).status_code in (302, 303), path
           assert client.get("/manifest.webmanifest").status_code == 200
           print("Offline checks passed")
+          PY
+      - name: Shared chief tools with isolated PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:test-only@localhost:5432/postgres
+          CHEF_PASSWORD: test-only
+        run: |
+          python - <<'PY'
+          from datetime import datetime, timezone
+          from unittest.mock import patch
+          import app
+          from psycopg.types.json import Jsonb
+          client=app.app.test_client()
+          with client.session_transaction() as session:
+              session.update(ok=True,username='Alice',csrf='abc')
+          month=datetime.now(timezone.utc).date().replace(day=1)
+          with app.db() as conn:
+              app.archive_init(conn)
+              app.roster_init(conn)
+              member={'tag':'#P0Y','name':'Alex','townHallLevel':15}
+              war={'state':'warEnded','teamSize':1,'attacksPerMember':2,'clan':{'tag':app.TAG,'members':[dict(member,attacks=[{'stars':3}])]},'opponent':{'tag':'#Y'}}
+              for day in range(1,7):
+                  conn.execute("INSERT INTO war_archive VALUES (%s,%s,%s,%s,%s)",('war',f'202601{day:02d}T000000.000Z','#Y','2026-01',Jsonb(war)))
+          with patch.object(app,'api',side_effect=lambda path: ({'state':'notInWar'} if path.endswith('/currentwar') else {'memberList':[member]},None)):
+              result=client.get('/war-planner')
+              assert result.status_code==200 and result.data.count(b'1/2')>=5 and b'Alex' in result.data
+          with app.app.test_request_context():
+              token=app.reminder_state('Raid 20260101')['token']
+          assert client.post('/chief-reminder',data={'token':token}).status_code==403
+          for name in ['Alice','Bob']:
+              with client.session_transaction() as session:
+                  session['username']=name
+              assert client.post('/chief-reminder',data={'token':token,'csrf':'abc'}).status_code==302
+          with app.app.test_request_context():
+              assert app.reminder_state('Raid 20260101')['row'][0]=='Alice'
+          for value,status in [(101,400),(95,302)]:
+              assert client.post('/reports/month-goal',data={'month':str(month),'metric':'attacks','target':value,'csrf':'abc'}).status_code==status
+          result=client.get('/reports?mode=month')
+          assert result.status_code==200 and b'cible 95' in result.data and b'Suivi mensuel' in result.data
           PY
