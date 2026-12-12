@@ -97,15 +97,15 @@ jobs:
           source=pathlib.Path("app.py").read_text()
           template=next(n.value for n in ast.walk(ast.parse(source)) if isinstance(n,ast.Constant) and isinstance(n.value,str) and '<table class="hero-table" id="heroTable"' in n.value)
           table=template[template.index('<section class="hero-scroll hero-roster"'):template.index('</tbody></table></section>')+len('</tbody></table></section>')]
-          row=dict(m=dict(tag='#P0Y',name='Joueur test',role='member',townHallLevel=16),values=[10]*6,limits=[10]*6,percent=100,league='Ligue',missing=0,total=60)
+          row=dict(m=dict(tag='#P0Y',name='Joueur test',role='member',townHallLevel=16),values=[10]*6,limits=[10]*6,percent=100,league='Ligue',missing=0,total=60,village_stamp=0,village_label='Aucun relevé')
           rows=[dict(row,m=dict(row['m'],townHallLevel=hdv),gains={7:dict(total=2,changes={'Reine':2})}) for hdv in range(4,20)]
           html=Environment().from_string(table).render(rows=rows,labels=['Héros']*6,symbols=['★']*6,url_for=lambda *a,**k:'/player/P0Y')
           css=template.split('#heroTable .v29-detail,#heroTable .v29-gain',1)[1].split('</style>',1)[0]
           test="""<script>const wrapper=document.querySelector('.hero-roster'),table=document.querySelector('table');
-          const ok=table.rows[0].cells.length===14 && table.querySelectorAll('.maxhero .hero-level').length===96 && [...table.querySelectorAll('.hero-level')].every(el=>el.textContent.includes('/ 10')) &&
+          const ok=table.rows[0].cells.length===15 && table.rows[0].cells[14].textContent.includes('Village') && table.querySelectorAll('.maxhero .hero-level').length===96 && [...table.querySelectorAll('.hero-level')].every(el=>el.textContent.includes('/ 10')) &&
           wrapper.scrollHeight>wrapper.clientHeight && (innerWidth>760 || wrapper.scrollWidth>wrapper.clientWidth);
           table.dataset.view='brief';table.dataset.period='7';
-          const first=table.tBodies[0].rows[0];const compact=getComputedStyle(first.cells[2]).display==='none' && getComputedStyle(first.querySelector('.v29-detail')).display!=='none' && first.querySelector('[data-period="7"]').dataset.gain==='2';
+          const first=table.tBodies[0].rows[0];const compact=first.cells[14].textContent==='Aucun relevé' && getComputedStyle(first.cells[14]).display!=='none' && getComputedStyle(first.cells[2]).display==='none' && getComputedStyle(first.querySelector('.v29-detail')).display!=='none' && first.querySelector('[data-period="7"]').dataset.gain==='2';
           document.body.dataset.verified=ok&&compact?'yes':'no';</script>"""
           path=pathlib.Path('/tmp/hero-table-test.html')
           path.write_text('<meta name="viewport" content="width=device-width"><style>#heroTable .v29-detail,#heroTable .v29-gain'+css+'</style><body class="dashboard"><main>'+html+'</main>'+test)
