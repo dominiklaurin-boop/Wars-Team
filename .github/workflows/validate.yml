@@ -122,3 +122,68 @@ jobs:
           node --check war-push.js
           python -m py_compile war_push.py
           python -m unittest -v test_war_push
+      - name: Vérifier les vues V30 avec PostgreSQL isolé
+        env:
+          DATABASE_URL: postgresql://postgres:test-only@localhost:5432/postgres
+          CHEF_PASSWORD: test-only
+        run: |
+          python - <<'PY'
+          from unittest.mock import patch
+          import app
+          client=app.app.test_client()
+          with client.session_transaction() as session:
+              session.update(ok=True,username="Alice",csrf="abc")
+          player={"tag":"#P0Y","name":"Alex","warPreference":"in","heroes":[{"name":"Barbarian King","village":"home","equipment":[{"name":"Earthquake Boots","level":8}]}],"achievements":[{"name":"Games Champion","value":12345}]}
+          def fetch(path, **kwargs):
+              if path.startswith("/players/"): return player,None
+              if path.startswith("/locations/"): return {"items":[{"tag":app.TAG,"rank":42}]},None
+              if "capitalraidseasons" in path:
+                  return {"items":[{"state":"ended","startTime":"20260101T000000.000Z","offensiveReward":300,"defensiveReward":100,"members":[{"name":"Alex","tag":"#P0Y","attacks":2,"capitalResourcesLooted":1234}]}]},None
+              return {"memberList":[player]},None
+          with patch.object(app,"api",side_effect=fetch):
+              for path,values in [("/player/P0Y",["Disponible","12345","niv. 8","Historique des ligues","HDV équivalents"]),("/capital?week=20260101T000000.000Z",["617","Médailles offensives","300"]),("/rankings/canada",["rang 42 au Canada"])]:
+                  result=client.get(path)
+                  assert result.status_code == 200,(path,result.status_code)
+                  for value in values: assert value in result.get_data(as_text=True),(path,value)
+          with patch.object(app,"api",return_value=({},"Source indisponible")):
+              text=client.get("/rankings/canada").get_data(as_text=True)
+              assert "Source indisponible" in text and "absent des" not in text
+          PY
+      - name: Sonder les réponses Supercell pour la V30
+        env:
+          COC_TOKEN: ${{ secrets.COC_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+          from urllib.parse import quote
+          token=os.environ.get("COC_TOKEN")
+          if not token:
+              print("::notice::V30 — clé Supercell absente de ce contexte CI. Routes en direct non vérifiées.")
+              raise SystemExit(0)
+          def probe(label,path):
+              request=Request("https://api.clashofclans.com/v1"+path,headers={"Authorization":"Bearer "+token})
+              try:
+                  with urlopen(request,timeout=10) as response:
+                      result=json.load(response)
+                  print("V30",label,"HTTP 200")
+                  return result
+              except HTTPError as err:
+                  print("::warning::V30 "+label+" HTTP "+str(err.code))
+              except (URLError, ValueError, TimeoutError):
+                  print("::warning::V30 "+label+" réponse indisponible")
+              return {}
+          clan=probe("clan","/clans/%232GJCVQP2P")
+          members=clan.get("memberList") or []
+          if members:
+              p=probe("joueur","/players/"+quote(members[0]["tag"],safe=""))
+              for key in ["warPreference","warStars","attackWins","bestTrophies","clanCapitalContributions","leagueTier"]:
+                  print("V30",key,"présent" if p.get(key) is not None else "absent")
+              print("V30 équipements",any(h.get("equipment") for h in p.get("heroes",[])))
+              print("V30 jeux de clan",any(a.get("name")=="Games Champion" and isinstance(a.get("value"),int) for a in p.get("achievements",[])))
+          country=probe("pays","/locations/32000047")
+          if country: assert country.get("countryCode")=="CA", "Identifiant de pays inattendu"
+          ranking=probe("classement canadien","/locations/32000047/rankings/clans?limit=200")
+          if ranking: assert isinstance(ranking.get("items"),list)
+          PY
