@@ -88,6 +88,43 @@ jobs:
           result=client.get('/reports?mode=month')
           assert result.status_code==200 and b'cible 95' in result.data and b'Suivi mensuel' in result.data
           PY
+      - name: Vérifier le décor HDV de la fiche joueur
+        env:
+          CHEF_PASSWORD: test-only
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from unittest.mock import patch
+          import app
+          class Banner(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.images = []
+              def handle_starttag(self, tag, pairs):
+                  attrs = dict(pairs)
+                  if tag == 'img' and attrs.get('class') == 'player-banner-hdv':
+                      self.images.append(attrs)
+          client = app.app.test_client()
+          with client.session_transaction() as session:
+              session.update(ok=True, username='Alice')
+          for level in (1, 13, 15, 19, None, 0, 20):
+              player = {'name':'Alex', 'tag':'#P0Y'}
+              if level is not None:
+                  player['townHallLevel'] = level
+              def fetch(path):
+                  return (player if path.startswith('/players/') else {'memberList':[player]}), None
+              with patch.object(app, 'api', side_effect=fetch):
+                  result = client.get('/player/P0Y')
+              assert result.status_code == 200
+              banner = Banner()
+              banner.feed(result.get_data(as_text=True))
+              if level in (1, 13, 15, 19):
+                  assert len(banner.images) == 1
+                  assert banner.images[0]['src'].endswith(f'/town_hall/level_{level}.webp')
+                  assert banner.images[0]['alt'] == ''
+              else:
+                  assert not banner.images
+          PY
       - name: Home hero table on narrow and wide screens
         run: |
           python - <<'PY'
