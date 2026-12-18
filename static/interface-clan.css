@@ -7,6 +7,8 @@
   --wt-text: #fff6e5;
   --wt-secondary: #cfced2;
   --wt-accent: #f5c96d;
+  --wt-on-gold: #302310;
+  --wt-garnet: #96394c;
 }
 body.wars-interface {
   background: var(--wt-canvas);
@@ -38,7 +40,7 @@ body.dashboard.wars-interface > header h1 {
 .wars-interface #wtm-main-nav a[aria-current="page"],
 .wars-interface #wtm-main-nav > details[open] > summary,
 .wars-interface #wtm-main-nav > details:has(a[aria-current="page"]) > summary {
-  background: #534027; color: #ffdf93; box-shadow: inset 0 -2px var(--wt-accent);
+  background: var(--wt-accent); color: var(--wt-on-gold); box-shadow: inset 0 -2px var(--wt-accent);
 }
 .wars-interface #wtm-main-nav .nav-directory {
   background: #262c38; border-color: var(--wt-line); border-radius: 12px;
@@ -73,7 +75,7 @@ body.wars-interface main :is(input:not([type=checkbox]):not([type=radio]):not([t
   background-color: #191f2b; border-color: #626679; color: var(--wt-text); border-radius: 7px;
 }
 body.dashboard.wars-interface [role=tab][aria-selected=true] {
-  background: #534027; color: #ffdf93; box-shadow: inset 0 -2px var(--wt-accent);
+  background: var(--wt-accent); color: var(--wt-on-gold); box-shadow: inset 0 -2px var(--wt-accent);
 }
 body.login.wars-interface { background: radial-gradient(ellipse at 25% 35%, #463349, transparent 56%), var(--wt-canvas); }
 body.login.wars-interface section.premium-login { background: var(--wt-surface); border-color: #706044; border-radius: 16px; }
@@ -103,13 +105,13 @@ body.dashboard.wars-interface > header h1 {
 body.dashboard.wars-interface > header h1::before {
   content: ""; width: 24px; height: 30px; flex: none;
   background: linear-gradient(135deg, transparent 42%, #f4cb78 43% 55%, transparent 56%),
-              linear-gradient(90deg, #96394c 50%, #732c3b 50%);
+              linear-gradient(90deg, var(--wt-garnet) 50%, #732c3b 50%);
   clip-path: polygon(0 0,100% 0,100% 66%,50% 100%,0 66%);
 }
 body.dashboard.wars-interface main .hero {
   isolation: isolate; position: relative;
-  background: radial-gradient(ellipse at 92% 0%, #62526a 0, transparent 49%),
-              linear-gradient(115deg, #332b38, #242c3e);
+  background: radial-gradient(ellipse at 92% 0%, #495976 0, transparent 49%),
+              linear-gradient(115deg, #303849, #242c3e);
   border-top: 3px solid #bb9352;
 }
 body.dashboard.wars-interface main .hero::after {
@@ -128,7 +130,7 @@ body.dashboard.wars-interface main .stat h2,
 body.dashboard.wars-interface main .v8cards strong { color: var(--wt-accent); }
 body.dashboard.wars-interface #wtm-main-nav a[aria-current=page],
 body.dashboard.wars-interface .wtm-bottom a[aria-current=page] {
-  background: #534027; color: #ffdf93; box-shadow: inset 0 -2px var(--wt-accent);
+  background: var(--wt-accent); color: var(--wt-on-gold); box-shadow: inset 0 -2px var(--wt-accent);
 }
 body.dashboard.wars-interface main section > h2 {
   padding-inline-start: .65em; border-inline-start: 3px solid #c99b52;
@@ -144,3 +146,16 @@ body.login.wars-interface .login-submit { border-bottom: 3px solid #a37a39; }
 @media (max-width: 760px) {
   body.dashboard.wars-interface main .hero::after { width: 34%; opacity: .38; }
 }
+
+body.dashboard.wars-interface main.espace-guerre .hero,
+body.dashboard.wars-interface main .v28-war {
+  background: linear-gradient(105deg, #572536, #342937 60%, var(--wt-surface));
+  border-top: 3px solid var(--wt-garnet);
+}
+body.dashboard.wars-interface main .v28-war-heading h3 { color: #ffdfb2; }
+body.dashboard.wars-interface main button[type="submit"]:not(:disabled),
+body.dashboard.wars-interface main form button:not([type]):not(:disabled) {
+  background-color: var(--wt-accent); color: var(--wt-on-gold);
+  border-color: #ae8649;
+}
+body.dashboard.wars-interface main table td { color: var(--wt-text); }
