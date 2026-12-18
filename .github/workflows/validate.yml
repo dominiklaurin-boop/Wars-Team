@@ -122,3 +122,44 @@ jobs:
           node --check war-push.js
           python -m py_compile war_push.py
           python -m unittest -v test_war_push
+      - name: Interface commune sur téléphone et ordinateur
+        env:
+          CHEF_PASSWORD: test-only
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from subprocess import check_output
+          import app
+          client=app.app.test_client()
+          css=client.get('/static/interface-clan.css')
+          assert css.status_code == 200 and css.mimetype == 'text/css'
+          with TemporaryDirectory() as folder:
+              for path in ('/login','/war','/reports'):
+                  if path != '/login':
+                      with client.session_transaction() as session:
+                          session.update(ok=True,username='Alice')
+                  result=client.get(path)
+                  html=result.get_data(as_text=True)
+                  assert 'interface-clan.css?v=1' in html and 'id="contenu-principal"' in html,path
+                  html=html.replace('href="/static/interface-clan.css?v=1"', 'href="interface-clan.css"')
+                  Path(folder,'interface-clan.css').write_bytes(css.data)
+                  probe="""<script>
+                  const main=document.querySelector('main'), skip=document.querySelector('.skip-content');
+                  const login=document.body.classList.contains('login');
+                  const current=document.querySelector('#wtm-main-nav a[aria-current=page]');
+                  const target=login?document.querySelector('.login-submit'):current;
+                  const mobile=matchMedia('(max-width:760px)').matches;
+                  const valid=target && main.id===skip.hash.slice(1) &&
+                    getComputedStyle(document.body).backgroundColor==='rgb(19, 24, 23)' &&
+                    (login || current.getAttribute('href')===document.body.dataset.path) &&
+                    (!mobile || login || document.querySelector('#wtm-main-nav > a').getBoundingClientRect().height>=44);
+                  document.body.dataset.layout=valid?'ok':'failed';
+                  </script>"""
+                  html=html.replace('</body>',probe+'</body>').replace('<body class=',f'<body data-path="{path}" class=',1)
+                  file=Path(folder,'page.html')
+                  file.write_text(html)
+                  for width in (390,1440):
+                      dom=check_output(['google-chrome','--headless','--no-sandbox','--disable-gpu','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND',f'--window-size={width},780','--dump-dom',file.as_uri()],text=True)
+                      assert 'data-layout="ok"' in dom,(path,width)
+          PY
