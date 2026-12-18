@@ -616,6 +616,7 @@ def player(tag):
     development=100*sum(min(h["level"],h["limit"]) for h in hero_rows)/sum(h["limit"] for h in hero_rows) if hero_rows and all(isinstance(h["level"],int) for h in hero_rows) and sum(h["limit"] for h in hero_rows)>0 else None
     return page("""<style>
 body.dashboard.wars-interface main .player-banner { overflow: hidden; }
+body.dashboard.wars-interface main .player-banner::after { z-index: -2; }
 .player-banner-hdv {
   position: absolute; inset: 0 1rem 0 auto; height: 100%; width: min(32%, 210px);
   object-fit: contain; pointer-events: none; opacity: .76; z-index: -1;
