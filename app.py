@@ -314,7 +314,7 @@ body.dashboard .v28-war + #px-center{margin-top:20px}
 .v28-fresh{color:#82cf9b;font-size:13px}.v28-stale{color:#adc9a6;font-size:13px}
 @media(max-width:760px){body.dashboard main{padding:12px 12px calc(88px + env(safe-area-inset-bottom,0px))}body.dashboard header{padding:12px}body.dashboard .hero{padding:16px}body.dashboard .hero:has(.clan-crest){padding-left:88px;padding-right:12px}body.dashboard .clan-crest{left:12px;width:62px;height:70px}body.dashboard .v8cards{grid-template-columns:repeat(2,minmax(0,1fr))}body.dashboard .v8cards article{padding:12px}body.dashboard section{padding:12px}body.dashboard .hero-scroll{padding:0}body.dashboard .v28-shortcuts a{font-size:11px;min-height:64px}body.dashboard .wtm-bottom{background:#232221;border-color:#393633}body.dashboard .wtm-quick{display:none}body.dashboard #v8top{bottom:78px}}
 @media(prefers-reduced-motion:reduce){body.dashboard *,body.login *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
-</style><link rel="stylesheet" href="{{url_for('static',filename='interface-clan.css')}}?v=1"></head><body class="wars-interface {{ 'login' if request.path=='/login' else 'dashboard' }}"><style>
+</style><link rel="stylesheet" href="{{url_for('static',filename='interface-clan.css')}}?v=2"></head><body class="wars-interface {{ 'login' if request.path=='/login' else 'dashboard' }}"><style>
 body.dashboard>header{position:static;width:auto;height:auto;max-height:none;overflow:visible;border:0;border-bottom:1px solid #3b3835;padding:10px clamp(10px,3vw,44px);display:flex;align-items:center;gap:24px}
 body.dashboard>header h1,body.dashboard:has(#v28-clan-hero)>header h1{margin:0;font-size:18px}
 body.dashboard>main{margin:0 auto}
