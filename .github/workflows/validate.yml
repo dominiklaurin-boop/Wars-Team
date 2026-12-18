@@ -141,8 +141,8 @@ jobs:
                           session.update(ok=True,username='Alice')
                   result=client.get(path)
                   html=result.get_data(as_text=True)
-                  assert 'interface-clan.css?v=1' in html and 'id="contenu-principal"' in html,path
-                  html=html.replace('href="/static/interface-clan.css?v=1"', 'href="interface-clan.css"')
+                  assert 'interface-clan.css?v=2' in html and 'id="contenu-principal"' in html,path
+                  html=html.replace('href="/static/interface-clan.css?v=2"', 'href="interface-clan.css"')
                   Path(folder,'interface-clan.css').write_bytes(css.data)
                   probe="""<script>
                   const main=document.querySelector('main'), skip=document.querySelector('.skip-content');
@@ -151,7 +151,8 @@ jobs:
                   const target=login?document.querySelector('.login-submit'):current;
                   const mobile=matchMedia('(max-width:760px)').matches;
                   const valid=target && main.id===skip.hash.slice(1) &&
-                    getComputedStyle(document.body).backgroundColor==='rgb(19, 24, 23)' &&
+                    getComputedStyle(document.body).backgroundColor==='rgb(22, 27, 37)' &&
+                    (login || getComputedStyle(document.querySelector('header h1'),'::before').clipPath.startsWith('polygon')) &&
                     (login || current.getAttribute('href')===document.body.dataset.path) &&
                     (!mobile || login || document.querySelector('#wtm-main-nav > a').getBoundingClientRect().height>=44);
                   document.body.dataset.layout=valid?'ok':'failed';
