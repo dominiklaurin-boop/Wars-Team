@@ -109,7 +109,7 @@ def install(app,db,roster,page,history_init,roster_init):
             history_init(conn)
             conn.execute("INSERT INTO chef_login_history(identifier,display_name) VALUES (%s,%s)",(member["tag"],member["name"]))
         start(member,row[2])
-        return redirect("/mon-compte")
+        return redirect("/")
 
     @app.before_request
     def permissions():
@@ -141,7 +141,13 @@ def install(app,db,roster,page,history_init,roster_init):
         if ep in {"account_admin","administration","admin_backup","login_history","discipline"} or (ep=="championship" and request.method=="POST"):
             abort(403)
         if role=="chef" or ep in {"member_home","member_password"}: return
-        if ep=="index" and role in ("membre","aine"): return redirect("/mon-compte")
+        if ep=="index" and role in ("membre","aine"):
+            return page("""<div class="hero"><div class="eyebrow">Wars Team · Accueil</div><h2>Bienvenue, {{member.name}}</h2></div>
+                <section><h2>Mon joueur</h2><p>HDV {{member.get("townHallLevel","—")}} · {{member.get("trophies","—")}} trophées</p>
+                <a href="/mon-compte">Mon compte et mes disponibilités</a></section>
+                <section><h2>Le clan</h2><a href="/rankings">Classement du clan</a>
+                {% if role=="aine" %} · <a href="/monthly">Performances mensuelles</a> · <a href="/warlog">Journal des guerres</a>{% endif %}</section>""",
+                member=member,role=role,home_tools=True)
         if request.method in ("GET","HEAD") and ep in MEMBER_READ: return
         if role in ("aine","adjoint") and request.method in ("GET","HEAD") and ep in ELDER_READ: return
         if role=="adjoint" and ep in OFFICER_ROUTES: return
@@ -191,7 +197,7 @@ def install(app,db,roster,page,history_init,roster_init):
                     if not row or not verify_password(row[0],old): abort(403)
                     version=conn.execute("UPDATE personal_accounts SET password_hash=%s,must_change=false,session_version=session_version+1,updated_at=now() WHERE tag=%s RETURNING session_version",(hashed,session["account_tag"])).fetchone()[0]
                 start(g.member,version)
-                return redirect("/mon-compte")
+                return redirect("/")
         return page('<section><h2>Changer mon mot de passe</h2><p>{{error}}</p><form method="post">'+field+
             '<label>Mot de passe actuel ou temporaire <input type="password" name="old" required autocomplete="current-password"></label><label>Nouveau mot de passe <input type="password" minlength="12" maxlength="128" name="new" autocomplete="new-password" required></label><button>Enregistrer</button></form></section>',error=error)
 
