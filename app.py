@@ -429,14 +429,25 @@ def login():
     safe_post()
     shared_mode=request.args.get("mode")=="migration"
     if shared_mode and legacy_closed(): return redirect("/login")
+    chief_list=request.args.get("mode")!="joueur"
+    chiefs=[]
     error=""
-    if request.method=="POST" and not shared_mode:
+    if chief_list:
+        clan,roster_error=api(clanpath())
+        chiefs=sorted((m for m in clan.get("memberList",[]) if m.get("role") in ("leader","coLeader") and m.get("tag") and m.get("name")),
+                      key=lambda m:(m["role"]!="leader",m["name"].casefold(),m["tag"]))
+        if not chiefs:
+            error="La liste des chefs est temporairement indisponible." if roster_error else "Aucun chef ou chef adjoint dans le relevé du clan."
+    selected=next((m for m in chiefs if m["tag"]==request.form.get("username")),None)
+    if request.method=="POST" and chief_list and selected is None:
+        error=error or "Sélectionne un chef ou un chef adjoint de la liste."
+    elif request.method=="POST" and not shared_mode:
         response=login_personal()
         if response is not None: return response
         error="Connexion refusée. Si ton nom existe plusieurs fois, utilise ton TAG."
     elif request.method=="POST":
         account_rate_limit()
-        name=request.form.get("username","").strip()
+        name=selected["name"]
         if not re.fullmatch(r"[\w .'-]{2,40}",name):
             error="Choisis un identifiant de 2 à 40 caractères."
         elif password and len(request.form.get("password",""))<=1024 and hmac.compare_digest(request.form.get("password","").encode(),password.encode()):
@@ -479,7 +490,7 @@ body.login section.premium-login{grid-template-columns:minmax(0,1fr)}
 .login-fields{padding:24px 22px}
 }
 .premium-login label{display:block;color:#fff6e5;font-weight:650;margin-top:16px}
-body.login .premium-login input{width:100%;max-width:none;min-height:48px;margin:6px 0 0;font:inherit;font-size:16px}
+body.login .premium-login :is(input,select){width:100%;max-width:none;min-height:48px;margin:6px 0 0;font:inherit;font-size:16px}
 .login-password{position:relative}
 .login-password input{padding-right:90px}
 body.login .login-toggle{position:absolute;right:4px;bottom:3px;min-height:42px;width:auto;padding:6px 10px;background:transparent;border:0;color:#ffe8b7}
@@ -488,7 +499,7 @@ body.login .login-submit:hover{background:#ffe8b7}
 .premium-login :focus-visible{outline:2px solid #ffe8b7;outline-offset:2px}
 .login-error{border-left:3px solid #e99488;background:#392a28;padding:10px 14px;color:#ffe5df}
 .login-spinner{display:none;width:14px;height:14px;border:2px solid #fff6;border-top-color:#fff9ed;border-radius:50%;vertical-align:middle;margin-right:8px}.login-submit[aria-busy=true] .login-spinner{display:inline-block;animation:loginspin .8s linear infinite}@keyframes loginspin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.login-spinner{animation:none!important}}
-</style><section class="premium-login"><div class="login-brand"><div class="login-emblems"><img class="logo-connexion" src="/static/marque/embleme.webp" width="180" height="180" alt=""></div><h1>WARS TEAM</h1><div class="eyebrow">QUARTIER GÉNÉRAL · {{clan_tag}}</div></div><div class="login-fields"><h2>{{"Accès des chefs pendant la migration" if shared_mode else "Connexion Wars Team"}}</h2>{% if error %}<p class="login-error" role="alert">{{error}}</p>{% endif %}{% if configured %}<form method="post" id="premiumLoginForm"><input type="hidden" name="csrf" value="{{session.csrf}}"><label for="chefName">Nom du joueur ou TAG</label><input id="chefName" name="username" placeholder="Ton pseudo Clash of Clans" minlength="2" maxlength="40" required autocomplete="username" value="{{entered_name}}"><label for="chefPassword">{{"Mot de passe commun" if shared_mode else "Mot de passe personnel"}}</label><div class="login-password"><input id="chefPassword" type="password" name="password" placeholder="Ton mot de passe" maxlength="1024" required autocomplete="current-password"><button class="login-toggle" id="loginToggle" type="button" aria-controls="chefPassword" aria-pressed="false" hidden>Afficher</button></div><button class="login-submit" id="loginSubmit" type="submit"><span class="login-spinner" aria-hidden="true"></span><span id="loginSubmitText">Se connecter</span></button></form><small>{% if shared_mode %}<a href="/login">Connexion personnelle</a>{% else %}<a href="/activer-administrateur">Première activation de Kinim0d1</a>{% if migration_open %} · <a href="/login?mode=migration">Accès des chefs pendant la migration</a>{% endif %}{% endif %}</small>{% else %}<p>Configuration sécurisée en cours.</p>{% endif %}</div></section><script>(()=>{const f=document.getElementById('premiumLoginForm');if(!f)return;const p=document.getElementById('chefPassword'),t=document.getElementById('loginToggle'),b=document.getElementById('loginSubmit'),s=document.getElementById('loginSubmitText');t.hidden=false;t.addEventListener('click',()=>{const show=p.type==='password';p.type=show?'text':'password';t.textContent=show?'Masquer':'Afficher';t.setAttribute('aria-pressed',String(show))});f.addEventListener('submit',()=>{p.type='password';b.disabled=true;b.setAttribute('aria-busy','true');s.textContent='Connexion en cours…'});window.addEventListener('pageshow',()=>{b.disabled=false;b.removeAttribute('aria-busy');s.textContent='Se connecter';p.type='password';t.textContent='Afficher';t.setAttribute('aria-pressed','false')})})();</script>""",configured=bool(password) if shared_mode else True,shared_mode=shared_mode,migration_open=not legacy_closed(),error=error,entered_name=request.form.get("username","")[:40] if request.method=="POST" else "",clan_tag=TAG)
+</style><section class="premium-login"><div class="login-brand"><div class="login-emblems"><img class="logo-connexion" src="/static/marque/embleme.webp" width="180" height="180" alt=""></div><h1>WARS TEAM</h1><div class="eyebrow">QUARTIER GÉNÉRAL · {{clan_tag}}</div></div><div class="login-fields"><h2>{{"Accès des chefs pendant la migration" if shared_mode else "Connexion Wars Team"}}</h2>{% if error %}<p class="login-error" role="alert">{{error}}</p>{% endif %}{% if configured %}<form method="post" id="premiumLoginForm"><input type="hidden" name="csrf" value="{{session.csrf}}">{% if chief_list %}<label for="chefName">Chef ou chef adjoint</label><select id="chefName" name="username" required autocomplete="username"><option value="">Choisir mon compte</option>{% for m in chiefs %}<option value="{{m.tag}}" {% if entered_name==m.tag %}selected{% endif %}>{{m.name}} · {{ "Chef" if m.role=="leader" else "Chef adjoint" }} · {{m.tag}}</option>{% endfor %}</select>{% else %}<label for="chefName">Nom du joueur ou TAG</label><input id="chefName" name="username" placeholder="Ton pseudo Clash of Clans" minlength="2" maxlength="40" required autocomplete="username" value="{{entered_name}}">{% endif %}<label for="chefPassword">{{"Mot de passe commun" if shared_mode else "Mot de passe personnel"}}</label><div class="login-password"><input id="chefPassword" type="password" name="password" placeholder="Ton mot de passe" maxlength="1024" required autocomplete="current-password"><button class="login-toggle" id="loginToggle" type="button" aria-controls="chefPassword" aria-pressed="false" hidden>Afficher</button></div><button class="login-submit" id="loginSubmit" type="submit"><span class="login-spinner" aria-hidden="true"></span><span id="loginSubmitText">Se connecter</span></button></form><small>{% if chief_list %}<a href="/login?mode=joueur">Connexion avec mon nom ou mon TAG</a>{% else %}<a href="/login">Liste des chefs</a>{% endif %} · {% if shared_mode %}<a href="/login">Connexion personnelle</a>{% else %}<a href="/activer-administrateur">Première activation de Kinim0d1</a>{% if migration_open %} · <a href="/login?mode=migration">Accès des chefs pendant la migration</a>{% endif %}{% endif %}</small>{% else %}<p>Configuration sécurisée en cours.</p>{% endif %}</div></section><script>(()=>{const f=document.getElementById('premiumLoginForm');if(!f)return;const p=document.getElementById('chefPassword'),t=document.getElementById('loginToggle'),b=document.getElementById('loginSubmit'),s=document.getElementById('loginSubmitText');t.hidden=false;t.addEventListener('click',()=>{const show=p.type==='password';p.type=show?'text':'password';t.textContent=show?'Masquer':'Afficher';t.setAttribute('aria-pressed',String(show))});f.addEventListener('submit',()=>{p.type='password';b.disabled=true;b.setAttribute('aria-busy','true');s.textContent='Connexion en cours…'});window.addEventListener('pageshow',()=>{b.disabled=false;b.removeAttribute('aria-busy');s.textContent='Se connecter';p.type='password';t.textContent='Afficher';t.setAttribute('aria-pressed','false')})})();</script>""",chief_list=chief_list,chiefs=chiefs,configured=bool(password) if shared_mode else True,shared_mode=shared_mode,migration_open=not legacy_closed(),error=error,entered_name=request.form.get("username","")[:40] if request.method=="POST" else "",clan_tag=TAG)
 
 @app.route("/logout")
 def logout():

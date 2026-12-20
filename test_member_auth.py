@@ -14,7 +14,9 @@ class AccountsTest(unittest.TestCase):
     def test_migration_and_personal_access(self):
         admin={"tag":ADMIN_TAG,"name":"Kinim0d1","role":"leader"}
         member={"tag":"#MEM","name":"Joueur Test","role":"member"}
-        clan={"memberList":[admin,member]}
+        deputy={"tag":"#ADJ","name":"Chef adjoint test","role":"coLeader"}
+        elder={"tag":"#ELDER","name":"Aîné test","role":"admin"}
+        clan={"memberList":[member,deputy,elder,admin]}
         chief=app.app.test_client()
         player=app.app.test_client()
         legacy=app.app.test_client()
@@ -32,8 +34,17 @@ class AccountsTest(unittest.TestCase):
             issued=post(chief,"/comptes-joueurs",action="create",tag=member["tag"])
             self.assertEqual(issued.status_code,200)
             secret=re.search(r"<code>([^<]+)</code>",issued.get_data(as_text=True)).group(1)
-            player.get("/login")
-            self.assertEqual(post(player,"/login",username=member["name"],password=secret).status_code,302)
+            for path in ("/login","/login?mode=migration"):
+                html=player.get(path).get_data(as_text=True)
+                self.assertIn('<select id="chefName"',html)
+                self.assertLess(html.index('value="'+ADMIN_TAG+'"'),html.index('value="#ADJ"'))
+                self.assertNotIn('value="#MEM"',html)
+                self.assertNotIn('value="#ELDER"',html)
+            self.assertIn("Sélectionne un chef",post(player,"/login",username=member["tag"],password=secret).get_data(as_text=True))
+            self.assertEqual(post(player,"/login",username=ADMIN_TAG,password="admin-test-password").status_code,302)
+            player.get("/logout")
+            player.get("/login?mode=joueur")
+            self.assertEqual(post(player,"/login?mode=joueur",username=member["name"],password=secret).status_code,302)
             self.assertTrue(player.get("/comptes-joueurs").location.endswith("/mon-mot-de-passe"))
             self.assertEqual(post(player,"/mon-mot-de-passe",old=secret,new="player-test-password").status_code,302)
             self.assertEqual(player.get("/mon-compte").status_code,200)
