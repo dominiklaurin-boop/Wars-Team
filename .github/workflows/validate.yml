@@ -178,8 +178,8 @@ jobs:
                           session.update(ok=True,username='Alice')
                   result=client.get(path)
                   html=result.get_data(as_text=True)
-                  assert 'interface-clan.css?v=3' in html and 'id="contenu-principal"' in html,path
-                  html=html.replace('href="/static/interface-clan.css?v=3"', 'href="interface-clan.css"')
+                  assert 'interface-clan.css?v=4' in html and 'id="contenu-principal"' in html,path
+                  html=html.replace('href="/static/interface-clan.css?v=4"', 'href="interface-clan.css"')
                   Path(folder,'interface-clan.css').write_bytes(css.data)
                   probe="""<script>
                   const main=document.querySelector('main'), skip=document.querySelector('.skip-content');
@@ -190,7 +190,7 @@ jobs:
                   const gold=getComputedStyle(target).backgroundColor==='rgb(245, 201, 109)';
                   const warArea=main.classList.contains('espace-guerre');
                   const valid=gold && warArea===(document.body.dataset.path==='/war') && target && main.id===skip.hash.slice(1) &&
-                    getComputedStyle(document.body).backgroundColor==='rgb(22, 27, 37)' &&
+                    getComputedStyle(document.body).backgroundColor==='rgb(48, 60, 80)' &&
                     (login || getComputedStyle(document.querySelector('header h1'),'::before').clipPath.startsWith('polygon')) &&
                     (login || current.getAttribute('href')===document.body.dataset.path) &&
                     (!mobile || login || document.querySelector('#wtm-main-nav > a').getBoundingClientRect().height>=44);
