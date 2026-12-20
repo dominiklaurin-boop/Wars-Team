@@ -125,6 +125,44 @@ jobs:
               else:
                   assert not banner.images
           PY
+      - name: Clôture CWL depuis un groupe archivé
+        env:
+          DATABASE_URL: postgresql://postgres:test-only@localhost:5432/postgres
+          CHEF_PASSWORD: test-only
+        run: |
+          python - <<'PY'
+          from unittest.mock import patch
+          from psycopg.types.json import Jsonb
+          import app
+          client = app.app.test_client()
+          with client.session_transaction() as session:
+              session.update(ok=True, username='Alice')
+          season='2026-12-02'
+          a,b=({'tag':'#AAA','name':'A','stars':12},{'tag':'#BBB','name':'B','stars':10})
+          group={'season':season,'clans':[a,b],'rounds':[{'warTags':['#MATCH']}]}
+          old={'clan':a,'opponent':b,'state':'inWar'}
+          missing=({},'API Supercell : HTTP 404')
+          def view():
+              result=client.get('/cwl?season='+season)
+              assert result.status_code==200
+              return result.get_data(as_text=True)
+          with patch.object(app,'api',return_value=missing):
+              view()
+          with app.db() as conn:
+              conn.execute("INSERT INTO cwl_group_archive VALUES (%s,%s)",(season,Jsonb(group)))
+              conn.execute("INSERT INTO cwl_match_archive VALUES (%s,%s,%s)",(season,'#MATCH',Jsonb(old)))
+          with patch.object(app,'api',return_value=missing):
+              assert 'Classement provisoire' in view()
+          def archived_war(path):
+              if path.endswith('/leaguegroup'): return missing
+              assert path=='/clanwarleagues/wars/%23MATCH'
+              return dict(old,state='warEnded'),None
+          with patch.object(app,'api',side_effect=archived_war):
+              assert 'Classement final' in view()
+          with patch.object(app,'api',return_value=missing) as api:
+              assert 'Classement final' in view()
+              api.assert_called_once()
+          PY
       - name: Home hero table on narrow and wide screens
         run: |
           python - <<'PY'
