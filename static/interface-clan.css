@@ -102,12 +102,8 @@ body.dashboard.wars-interface > header h1 {
   display: inline-flex; align-items: center; gap: .65rem;
   font-weight: 850; color: #ffe4a5; letter-spacing: .015em;
 }
-body.dashboard.wars-interface > header h1::before {
-  content: ""; width: 24px; height: 30px; flex: none;
-  background: linear-gradient(135deg, transparent 42%, #f4cb78 43% 55%, transparent 56%),
-              linear-gradient(90deg, var(--wt-garnet) 50%, #732c3b 50%);
-  clip-path: polygon(0 0,100% 0,100% 66%,50% 100%,0 66%);
-}
+body.dashboard.wars-interface > header h1 img { flex: none; border-radius: 7px; }
+body.login.wars-interface .logo-connexion { display: block; width: clamp(88px, 15vw, 180px); height: auto; border-radius: 12px; }
 body.dashboard.wars-interface main .hero {
   isolation: isolate; position: relative;
   background: radial-gradient(ellipse at 92% 0%, #495976 0, transparent 49%),
