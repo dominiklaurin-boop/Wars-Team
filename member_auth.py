@@ -59,7 +59,7 @@ def ensure_schema(conn):
 def safe_post():
     if request.method=="POST":
         token=session.get("csrf")
-        if not token or not secrets.compare_digest(request.form.get("csrf",""),token):
+        if not token or not secrets.compare_digest(request.form.get("csrf","").encode(),token.encode()):
             abort(403)
 
 def csrf_field():
