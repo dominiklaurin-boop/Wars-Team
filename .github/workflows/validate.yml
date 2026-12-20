@@ -163,6 +163,41 @@ jobs:
               assert 'Classement final' in view()
               api.assert_called_once()
           PY
+      - name: Vérifier les attaques archivées des guerres normales du Panthéon
+        env:
+          DATABASE_URL: postgresql://postgres:test-only@localhost:5432/postgres
+          CHEF_PASSWORD: test-only
+        run: |
+          python - <<'PY'
+          from datetime import datetime, timezone
+          from unittest.mock import patch
+          from psycopg.types.json import Jsonb
+          import app
+          end='20211218T112218.000Z'
+          member={'tag':'#AAA','name':'Chef test','attacks':[{'stars':3}]}
+          clan={'tag':app.TAG,'members':[member],'attacks':1}
+          opponent={'tag':'#BBB','name':'Adversaire test'}
+          war=dict(state='inWar',endTime=end,teamSize=1,clan=clan,opponent=opponent)
+          summary=dict(endTime=end,clan=dict(tag=app.TAG,attacks=2),opponent=opponent,result='win')
+          now=datetime.now(timezone.utc)
+          assert app.normal_war_coverage(war,summary,now)=='partiel'
+          assert app.normal_war_coverage(war,dict(summary,clan={'attacks':1}),now)=='complet'
+          assert app.normal_war_coverage(war,None,datetime(2020,1,1,tzinfo=timezone.utc)) is None
+          with app.db() as conn:
+              app.archive_init(conn)
+              conn.execute("INSERT INTO war_archive VALUES ('war',%s,'#BBB','2021-12',%s)",(end,Jsonb(war)))
+          def fetch(path):
+              if '/warlog?' in path: return {'items':[summary]},None
+              return {},None
+          client=app.app.test_client()
+          with client.session_transaction() as session:
+              session.update(ok=True,username='Alice')
+          with patch.object(app,'api',side_effect=fetch):
+              response=client.get('/rankings?month=2021-12')
+              html=response.get_data(as_text=True)
+              assert response.status_code==200 and 'Maître des 3 étoiles' in html
+              assert 'Chef test' in html and '0 + 1 partielle(s)' in html and 'Adversaire test · partiel' in html
+          PY
       - name: Home hero table on narrow and wide screens
         run: |
           python - <<'PY'
