@@ -245,12 +245,16 @@ jobs:
           css=client.get('/static/interface-clan.css')
           assert css.status_code == 200 and css.mimetype == 'text/css'
           with TemporaryDirectory() as folder:
-              for path in ('/login','/war','/reports'):
+              for path in ('/login','/war','/reports','/comptes-joueurs'):
                   if path != '/login':
                       with client.session_transaction() as session:
                           session.update(ok=True,username='Alice')
-                  result=client.get(path)
-                  html=result.get_data(as_text=True)
+                  if path=='/comptes-joueurs':
+                      with app.app.test_request_context(path):
+                          app.session.update(ok=True,username='Kinim0d1',account_tag='#TEST',personal_role='admin')
+                          html=app.page('')
+                  else:
+                      html=client.get(path).get_data(as_text=True)
                   assert 'interface-clan.css?v=5' in html and 'id="contenu-principal"' in html,path
                   html=html.replace('href="/static/interface-clan.css?v=5"', 'href="interface-clan.css"')
                   Path(folder,'interface-clan.css').write_bytes(css.data)
@@ -262,7 +266,11 @@ jobs:
                   const mobile=matchMedia('(max-width:760px)').matches;
                   const gold=getComputedStyle(target).backgroundColor==='rgb(245, 201, 109)';
                   const warArea=main.classList.contains('espace-guerre');
-                  const valid=gold && warArea===(document.body.dataset.path==='/war') && target && main.id===skip.hash.slice(1) &&
+                  const group=document.querySelector('#wtm-main-nav .nav-comptes');
+                  const aligned=!group || (group.lastElementChild.textContent==='Mon compte' &&
+                    Math.abs(group.lastElementChild.getBoundingClientRect().right-group.parentElement.getBoundingClientRect().right)<3 &&
+                    (mobile || group.getBoundingClientRect().left-document.querySelector('.nav-more').getBoundingClientRect().right>30));
+                  const valid=aligned && gold && warArea===(document.body.dataset.path==='/war') && target && main.id===skip.hash.slice(1) &&
                     getComputedStyle(document.body).backgroundColor==='rgb(48, 60, 80)' &&
                     (login || document.querySelector('header h1 img')?.getAttribute('src')==='/static/marque/icone-180.png') &&
                     (login || current.getAttribute('href')===document.body.dataset.path) &&
