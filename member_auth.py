@@ -7,6 +7,7 @@ from flask import abort, g, redirect, request, session
 from werkzeug.security import generate_password_hash, check_password_hash
 
 ADMIN_TAG = "#9GLRUP2PY"
+TEMPORARY_PASSWORD = "WarsTeam"
 
 def init_accounts(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS personal_accounts (
@@ -18,16 +19,16 @@ def init_accounts(conn):
         updated_at timestamptz NOT NULL DEFAULT now()
     )""")
 
-def temporary_password():
+def activation_code():
     return secrets.token_urlsafe(24)
 
 def hash_password(password):
-    if not isinstance(password, str) or not 12 <= len(password) <= 128:
-        raise ValueError("Le mot de passe doit contenir de 12 à 128 caractères.")
+    if not isinstance(password, str) or not password:
+        raise ValueError("Choisis un mot de passe.")
     return generate_password_hash(password, method="scrypt")
 
 def verify_password(stored, password):
-    if not isinstance(password, str) or not 12 <= len(password) <= 128:
+    if not isinstance(password, str) or not password:
         return False
     try:
         return check_password_hash(stored, password)
@@ -104,8 +105,13 @@ def install(app,db,roster,page,history_init,roster_init):
         if len(found)!=1: return None
         member=found[0]
         with db() as conn:
-            row=conn.execute("SELECT password_hash,enabled,session_version FROM personal_accounts WHERE tag=%s",(member["tag"],)).fetchone()
-            if not row or not row[1] or not verify_password(row[0],request.form.get("password","")): return None
+            row=conn.execute("SELECT password_hash,enabled,session_version,must_change FROM personal_accounts WHERE tag=%s",(member["tag"],)).fetchone()
+            if not row or not row[1]: return None
+            supplied=request.form.get("password","")
+            if row[3]:
+                if supplied!=TEMPORARY_PASSWORD: return None
+                supplied=request.form.get("activation_code","")
+            if not verify_password(row[0],supplied): return None
             history_init(conn)
             conn.execute("INSERT INTO chef_login_history(identifier,display_name) VALUES (%s,%s)",(member["tag"],member["name"]))
         start(member,row[2])
@@ -177,7 +183,7 @@ def install(app,db,roster,page,history_init,roster_init):
                 start(member,created[0])
                 return redirect("/comptes-joueurs")
         return page('<section><h2>Activer Kinim0d1</h2><p>{{error}}</p><form method="post">'+field+
-            '<label>Mot de passe commun <input type="password" name="shared" required></label><label>Code administrateur <input type="password" name="admin_code" required></label><label>Nouveau mot de passe personnel <input type="password" name="new" minlength="12" maxlength="128" autocomplete="new-password" required></label><button>Activer mon compte</button></form></section>',error=error)
+            '<label>Mot de passe commun <input type="password" name="shared" required></label><label>Code administrateur <input type="password" name="admin_code" required></label><label>Nouveau mot de passe personnel <input type="password" name="new" autocomplete="new-password" required></label><button>Activer mon compte</button></form></section>',error=error)
 
     @app.route("/mon-mot-de-passe",methods=["GET","POST"])
     def member_password():
@@ -193,13 +199,16 @@ def install(app,db,roster,page,history_init,roster_init):
             if old==new: error="Choisis un nouveau mot de passe."
             if not error:
                 with db() as conn:
-                    row=conn.execute("SELECT password_hash FROM personal_accounts WHERE tag=%s AND enabled AND session_version=%s FOR UPDATE",(session["account_tag"],session["account_version"])).fetchone()
-                    if not row or not verify_password(row[0],old): abort(403)
+                    row=conn.execute("SELECT password_hash,must_change FROM personal_accounts WHERE tag=%s AND enabled AND session_version=%s FOR UPDATE",(session["account_tag"],session["account_version"])).fetchone()
+                    if not row: abort(403)
+                    if row[1]:
+                        if old!=TEMPORARY_PASSWORD: abort(403)
+                    elif not verify_password(row[0],old): abort(403)
                     version=conn.execute("UPDATE personal_accounts SET password_hash=%s,must_change=false,session_version=session_version+1,updated_at=now() WHERE tag=%s RETURNING session_version",(hashed,session["account_tag"])).fetchone()[0]
                 start(g.member,version)
                 return redirect("/")
         return page('<section><h2>Changer mon mot de passe</h2><p>{{error}}</p><form method="post">'+field+
-            '<label>Mot de passe actuel ou temporaire <input type="password" name="old" required autocomplete="current-password"></label><label>Nouveau mot de passe <input type="password" minlength="12" maxlength="128" name="new" autocomplete="new-password" required></label><button>Enregistrer</button></form></section>',error=error)
+            '<label>Mot de passe actuel ou temporaire <input type="password" name="old" required autocomplete="current-password"></label><label>Nouveau mot de passe <input type="password" name="new" autocomplete="new-password" required></label><button>Enregistrer</button></form></section>',error=error)
 
     @app.route("/mon-compte",methods=["GET","POST"])
     def member_home():
@@ -236,7 +245,7 @@ def install(app,db,roster,page,history_init,roster_init):
                     return redirect("/comptes-joueurs")
                 if tag==ADMIN_TAG or not any(m["tag"]==tag for m in roster): abort(400)
                 if action in ("create","reset"):
-                    secret=temporary_password()
+                    secret=activation_code()
                     hashed=hash_password(secret)
                     if action=="create":
                         row=conn.execute("INSERT INTO personal_accounts(tag,password_hash) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING tag",(tag,hashed)).fetchone()
@@ -253,6 +262,6 @@ def install(app,db,roster,page,history_init,roster_init):
                     return redirect("/comptes-joueurs")
                 else: abort(400)
             states=dict(conn.execute("SELECT tag,enabled FROM personal_accounts").fetchall())
-        return page('<section><h2>Comptes des joueurs</h2>{% if secret %}<p>Mot de passe temporaire à transmettre en privé à {{recipient}} : <code>{{secret}}</code></p>{% endif %}<form method="post">'+field+
-            '<label>Joueur <select name="tag">{% for m in roster if m.tag!=admin_tag %}<option value="{{m.tag}}">{{m.name}} · {{m.tag}} · {{ ("Actif" if states[m.tag] else "Suspendu") if m.tag in states else "À créer" }}</option>{% endfor %}</select></label><label>Plafond de permissions <select name="role"><option value="">Rôle du jeu</option>{% for k in roles %}<option value="{{k}}">{{labels[k]}}</option>{% endfor %}</select></label><button name="action" value="create">Créer</button><button name="action" value="reset">Réinitialiser</button><button name="action" value="suspend">Suspendre</button><button name="action" value="enable">Réactiver</button><button name="action" value="role">Appliquer les permissions</button></form></section>{% if not closed %}<section><h2>Fin de migration</h2><p>Après avoir activé les comptes des chefs, ferme les connexions par mot de passe commun.</p><form method="post">'+field+'<button name="action" value="cutover">Fermer définitivement l’accès commun</button></form></section>{% endif %}',roster=roster,states=states,roles=ROLES[:-1],labels=LABELS,admin_tag=ADMIN_TAG,secret=secret,recipient=next((m["name"] for m in roster if m["tag"]==request.form.get("tag")),""),closed=closed)
+        return page('<section><h2>Comptes des joueurs</h2>{% if secret %}<p>Mot de passe temporaire : <strong>{{temporary}}</strong>. Code d’activation à transmettre en privé à {{recipient}} : <code>{{secret}}</code></p>{% endif %}<form method="post">'+field+
+            '<label>Joueur <select name="tag">{% for m in roster if m.tag!=admin_tag %}<option value="{{m.tag}}">{{m.name}} · {{m.tag}} · {{ ("Actif" if states[m.tag] else "Suspendu") if m.tag in states else "À créer" }}</option>{% endfor %}</select></label><label>Plafond de permissions <select name="role"><option value="">Rôle du jeu</option>{% for k in roles %}<option value="{{k}}">{{labels[k]}}</option>{% endfor %}</select></label><button name="action" value="create">Créer</button><button name="action" value="reset">Réinitialiser</button><button name="action" value="suspend">Suspendre</button><button name="action" value="enable">Réactiver</button><button name="action" value="role">Appliquer les permissions</button></form></section>{% if not closed %}<section><h2>Fin de migration</h2><p>Après avoir activé les comptes des chefs, ferme les connexions par mot de passe commun.</p><form method="post">'+field+'<button name="action" value="cutover">Fermer définitivement l’accès commun</button></form></section>{% endif %}',roster=roster,states=states,roles=ROLES[:-1],labels=LABELS,admin_tag=ADMIN_TAG,temporary=TEMPORARY_PASSWORD,secret=secret,recipient=next((m["name"] for m in roster if m["tag"]==request.form.get("tag")),""),closed=closed)
     return legacy_closed,login_personal,rate_limit
